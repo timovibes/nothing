@@ -25,6 +25,8 @@ import { AdminReportsPage } from "./pages/admin/AdminReportsPage";
 import { TeamPage } from "./pages/TeamPage";
 import { AcceptInvitePage } from "./pages/AcceptInvitePage";
 import { AdminChangePasswordPage } from "./pages/admin/AdminChangePasswordPage";
+import { ApiStatusPage } from "./pages/ApiStatusPage";
+import { AdminApiStatusPage } from "./pages/admin/AdminApiStatusPage";
 
 
 function App() {
@@ -60,6 +62,16 @@ function App() {
             <ProtectedRoute>
               <DashboardLayout>
                 <ApiKeysPage />
+              </DashboardLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/api-status"
+          element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <ApiStatusPage />
               </DashboardLayout>
             </ProtectedRoute>
           }
@@ -157,6 +169,10 @@ function App() {
         <Route
           path="/admin/reports"
           element={<AdminRoute><AdminLayout><AdminReportsPage /></AdminLayout></AdminRoute>}
+        />
+        <Route
+          path="/admin/api-status"
+          element={<AdminRoute><AdminLayout><AdminApiStatusPage /></AdminLayout></AdminRoute>}
         />
         <Route
           path="/admin/change-password"

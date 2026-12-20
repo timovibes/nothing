@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { label: "Customers", path: "/customers" },
   { label: "Webhooks", path: "/webhooks" },
   { label: "API Keys", path: "/api-keys" },
+  { label: "API Status", path: "/api-status" },
   { label: "Team", path: "/team" },
   { label: "Settings", path: "/settings" },
 ];

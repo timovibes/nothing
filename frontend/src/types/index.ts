@@ -182,3 +182,63 @@ export interface StaffMember {
   is_active: boolean;
   created_at: string;
 }
+// API status page (issue #5) — mirrors backend app/schemas/api_status.py
+export type HealthState = "operational" | "degraded" | "down";
+export type UsageRange = "24h" | "7d";
+
+export interface ComponentHealth {
+  key: "api" | "database" | "redis" | "worker";
+  name: string;
+  status: HealthState;
+  detail: string;
+  latency_ms: number | null;
+}
+
+export interface HealthReport {
+  status: HealthState;
+  checked_at: string;
+  components: ComponentHealth[];
+}
+
+export interface UsagePoint {
+  bucket_start: string;
+  calls: number;
+  failed: number;
+}
+
+export interface EndpointUsage {
+  method: string;
+  path: string;
+  calls: number;
+  failed: number;
+}
+
+export interface UsageSummary {
+  range: UsageRange;
+  total_calls: number;
+  live_calls: number;
+  test_calls: number;
+  client_errors: number;
+  server_errors: number;
+  p50_latency_ms: number | null;
+  p95_latency_ms: number | null;
+  series: UsagePoint[];
+  top_endpoints: EndpointUsage[];
+}
+
+export interface MerchantUsage {
+  merchant_id: string;
+  business_name: string;
+  calls: number;
+  failed: number;
+}
+
+export interface ApiStatus {
+  health: HealthReport;
+  maintenance: MaintenanceWindow[];
+  usage: UsageSummary;
+}
+
+export interface AdminApiStatus extends ApiStatus {
+  top_merchants: MerchantUsage[];
+}
