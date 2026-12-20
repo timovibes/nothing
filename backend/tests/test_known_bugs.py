@@ -51,7 +51,6 @@ def test_payment_too_small_for_the_fee_is_rejected_cleanly(merchant):
     assert confirmed is None or confirmed.status_code != 500, "customer got a server error while confirming"
 
 
-@known_bug("PR 1.3", "two confirms of one intent both pass the status check, so the card is charged twice")
 def test_parallel_confirms_charge_the_card_once(merchant, monkeypatch):
     headers = merchant.key("sk_test")
     setup = new_client()
@@ -80,7 +79,6 @@ def test_parallel_confirms_charge_the_card_once(merchant, monkeypatch):
     assert_money_invariants()
 
 
-@known_bug("PR 1.3", "two refunds read the refunded total before either commits, so together they over-refund")
 def test_parallel_refunds_cannot_exceed_the_payment(merchant, monkeypatch):
     headers = merchant.key("sk_test")
     intent = pay(new_client(), headers, 500_000)
@@ -96,7 +94,6 @@ def test_parallel_refunds_cannot_exceed_the_payment(merchant, monkeypatch):
     assert_money_invariants()
 
 
-@known_bug("PR 1.3", "the sweep writes back a wallet balance it read earlier, wiping a payment credited meanwhile")
 def test_payment_credited_during_a_payout_sweep_is_not_lost(live_merchant, monkeypatch):
     headers = live_merchant.key("sk_live")
     setup = new_client()
@@ -134,7 +131,6 @@ def test_payment_credited_during_a_payout_sweep_is_not_lost(live_merchant, monke
     assert_money_invariants()
 
 
-@known_bug("PR 1.3", "deciding a fraud case a second time authorizes and posts the payment again")
 def test_a_fraud_case_can_only_be_decided_once(api, merchant, admin_headers):
     held = pay(api, merchant.key("sk_test"), 2_000_000)  # high value + guest checkout = manual review
     case_id = api.get("/api/v1/fraud/cases/pending", headers=admin_headers).json()[0]["id"]
