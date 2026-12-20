@@ -7,3 +7,5 @@ __pycache__/
 storage/
 payments_report.csv
 reset_admin_password.py
+# celery beat state, written at runtime
+celerybeat-schedule*
