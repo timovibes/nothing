@@ -7,6 +7,7 @@ event together or not at all.
 import uuid
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.unit_of_work import unit_of_work
@@ -20,6 +21,14 @@ from app.services.notification_service import NotificationService, build_payment
 from app.models.notification import NotificationType
 from app.services.fraud_service import FraudService
 from datetime import datetime, timedelta, timezone
+
+
+IDEMPOTENCY_CONSTRAINT = "uq_payment_intents_merchant_idempotency_key"
+
+
+def _violated_constraint(error: IntegrityError) -> str | None:
+    diag = getattr(error.orig, "diag", None)
+    return getattr(diag, "constraint_name", None)
 
 
 class PaymentService:
@@ -55,16 +64,26 @@ class PaymentService:
             if existing is not None:
                 return existing
 
-        with unit_of_work(self.db):
-            return self.repo.create_payment_intent(
-                merchant_id=merchant_id,
-                amount_minor=payload.amount_minor,
-                currency=payload.currency.upper(),
-                description=payload.description,
-                idempotency_key=payload.idempotency_key,
-                is_live_mode="live" if is_live_mode else "test",
-                customer_id=payload.customer_id,
-            )
+        try:
+            with unit_of_work(self.db):
+                return self.repo.create_payment_intent(
+                    merchant_id=merchant_id,
+                    amount_minor=payload.amount_minor,
+                    currency=payload.currency.upper(),
+                    description=payload.description,
+                    idempotency_key=payload.idempotency_key,
+                    is_live_mode="live" if is_live_mode else "test",
+                    customer_id=payload.customer_id,
+                )
+        except IntegrityError as error:
+            # A retry with the same key raced past the lookup above and lost on the unique key.
+            # The winner has committed by now (the insert waited for it), so return its intent.
+            if _violated_constraint(error) != IDEMPOTENCY_CONSTRAINT:
+                raise
+            existing = self.repo.find_by_idempotency_key(merchant_id, payload.idempotency_key)
+            if existing is None:
+                raise
+            return existing
 
     def get_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID):
         intent = self.repo.get_payment_intent(merchant_id, intent_id)

@@ -4,6 +4,7 @@ direct database queries for writing ledger entries and reading/updating wallet b
 
 import uuid
 
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.ledger import LedgerEntry, WalletBalance, LedgerAccountType, LedgerEntryDirection, LedgerEntryType
@@ -39,17 +40,26 @@ class LedgerRepository:
         self.db.add(entry)
         return entry
 
-    def get_or_create_wallet(self, merchant_id: uuid.UUID, currency: str) -> WalletBalance:
-        wallet = (
+    def find_wallet(self, merchant_id: uuid.UUID, currency: str) -> WalletBalance | None:
+        return (
             self.db.query(WalletBalance)
             .filter(WalletBalance.merchant_id == merchant_id, WalletBalance.currency == currency)
-            .first()
+            .one_or_none()
         )
-        if wallet is None:
-            wallet = WalletBalance(merchant_id=merchant_id, currency=currency, available_balance_minor=0, total_settled_minor=0)
-            self.db.add(wallet)
-            self.db.flush()
-        return wallet
+
+    def get_or_create_wallet(self, merchant_id: uuid.UUID, currency: str) -> WalletBalance:
+        wallet = self.find_wallet(merchant_id, currency)
+        if wallet is not None:
+            return wallet
+
+        # A merchant's first two payments can both get here. The unique key lets one insert win;
+        # the other waits for it, inserts nothing, and picks up the same wallet below.
+        self.db.execute(
+            insert(WalletBalance)
+            .values(id=uuid.uuid4(), merchant_id=merchant_id, currency=currency, available_balance_minor=0, total_settled_minor=0)
+            .on_conflict_do_nothing(constraint="uq_wallet_balances_merchant_currency")
+        )
+        return self.find_wallet(merchant_id, currency)
 
     def credit_wallet(self, merchant_id: uuid.UUID, currency: str, amount_minor: int) -> WalletBalance:
         wallet = self.get_or_create_wallet(merchant_id, currency)

@@ -37,8 +37,13 @@ class PaymentMethodResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# One trillion minor units (KES 10 billion). Far above any real charge, far below bigint's limit,
+# so an absurd amount gets a 422 here instead of a database error. PR 1.5 adds per-currency limits.
+MAX_AMOUNT_MINOR = 1_000_000_000_000
+
+
 class PaymentIntentCreateRequest(BaseModel):
-    amount_minor: int = Field(gt=0, description="Amount in smallest currency unit, e.g. cents")
+    amount_minor: int = Field(gt=0, le=MAX_AMOUNT_MINOR, description="Amount in smallest currency unit, e.g. cents")
     currency: str = Field(min_length=3, max_length=3)
     customer_id: uuid.UUID | None = None
     description: str | None = Field(default=None, max_length=500)
