@@ -57,9 +57,13 @@ class TestMerchant:
     id: uuid.UUID
     email: str
     keys: dict[str, str] = field(default_factory=dict)  # "sk_test" -> raw key, etc.
+    owner_token: str = ""  # dashboard (JWT) login of the merchant's owner
 
     def key(self, name: str) -> dict:
         return bearer(self.keys[name])
+
+    def dashboard(self) -> dict:
+        return bearer(self.owner_token)
 
 
 def _create_user(db, role: UserRole, email: str) -> User:
@@ -89,7 +93,8 @@ def create_merchant(live: bool = False) -> TestMerchant:
             MerchantRepository(db).update_kyc_status(merchant, KycStatus.APPROVED)
             issued += service.issue_live_keys_if_approved(merchant.id)
         keys = {k.raw_key[:7]: k.raw_key for k in issued}
-        return TestMerchant(id=merchant.id, email=email, keys=keys)
+        owner_token = create_access_token(str(user.id), UserRole.MERCHANT_OWNER.value, str(merchant.id))
+        return TestMerchant(id=merchant.id, email=email, keys=keys, owner_token=owner_token)
     finally:
         db.close()
 
