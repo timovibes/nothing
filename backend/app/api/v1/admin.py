@@ -5,7 +5,7 @@ windows (plus a public status-page view), merchant verification, and report gene
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,8 @@ from app.schemas.admin import (
     ReportSummaryResponse,
 )
 from app.schemas.merchant import MerchantResponse
+from app.schemas.api_status import AdminApiStatusResponse, UsageRange
+from app.services.api_status_service import ApiStatusService
 from app.models.merchant import KycStatus
 from app.repositories.merchant_repository import MerchantRepository
 
@@ -114,6 +116,13 @@ def download_report(report_id: uuid.UUID, admin: User = Depends(require_admin), 
     media_type = "application/pdf" if report.format.value == "pdf" else "text/csv"
     filename = f"{report.report_type}_{report.id}.{report.format.value}"
     return FileResponse(report.file_path, filename=filename, media_type=media_type)
+
+
+# --- API status ---
+@router.get("/api-status", response_model=AdminApiStatusResponse)
+def get_api_status(range_: UsageRange = Query("24h", alias="range"), admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """System health plus API calls across every merchant, and the busiest merchants."""
+    return ApiStatusService(db).platform_status(range_)
 
 
 # --- Public status page (no auth) ---
