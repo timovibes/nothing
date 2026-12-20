@@ -5,7 +5,7 @@ Payout model tracking each sweep of a merchant's balance from in_transit to paid
 import enum
 import uuid
 
-from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, func
+from sqlalchemy import BigInteger, CheckConstraint, Column, String, DateTime, Enum, ForeignKey, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -20,11 +20,12 @@ class PayoutStatus(str, enum.Enum):
 
 class Payout(Base):
     __tablename__ = "payouts"
+    __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_payouts_amount_positive"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False, index=True)
 
-    amount_minor = Column(Integer, nullable=False)
+    amount_minor = Column(BigInteger, nullable=False)
     currency = Column(String(3), nullable=False)
 
     status = Column(Enum(PayoutStatus), nullable=False, default=PayoutStatus.IN_TRANSIT)
