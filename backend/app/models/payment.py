@@ -7,7 +7,7 @@ import enum
 import uuid
 import secrets
 
-from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, func
+from sqlalchemy import BigInteger, CheckConstraint, Column, String, Integer, DateTime, Enum, ForeignKey, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -56,6 +56,12 @@ class PaymentMethod(Base):
 
 class PaymentIntent(Base):
     __tablename__ = "payment_intents"
+    __table_args__ = (
+        # One intent per idempotency key per merchant, enforced by the database so two retries
+        # racing past the lookup still can't both insert. NULL keys are not compared.
+        UniqueConstraint("merchant_id", "idempotency_key", name="uq_payment_intents_merchant_idempotency_key"),
+        CheckConstraint("amount_minor > 0", name="ck_payment_intents_amount_positive"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False, index=True)
@@ -63,7 +69,7 @@ class PaymentIntent(Base):
     payment_method_id = Column(UUID(as_uuid=True), ForeignKey("payment_methods.id"), nullable=True)
 
     # Stored in the smallest currency unit (cents) to avoid float rounding errors — 150000 = KES 1,500.00
-    amount_minor = Column(Integer, nullable=False)
+    amount_minor = Column(BigInteger, nullable=False)
     currency = Column(String(3), nullable=False)
 
     status = Column(Enum(PaymentIntentStatus), nullable=False, default=PaymentIntentStatus.REQUIRES_PAYMENT_METHOD)
@@ -72,7 +78,7 @@ class PaymentIntent(Base):
     failure_reason = Column(String(255), nullable=True)
 
     # Idempotency: merchant-supplied key prevents duplicate intents from network retries
-    idempotency_key = Column(String(255), nullable=True, index=True)
+    idempotency_key = Column(String(255), nullable=True)  # looked up through the unique key above
 
     is_live_mode = Column(String(10), nullable=False, default="test")  # "test" or "live"
 

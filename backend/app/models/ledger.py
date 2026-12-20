@@ -6,7 +6,7 @@ model that tracks each merchant's running available balance derived from those e
 import enum
 import uuid
 
-from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, func
+from sqlalchemy import BigInteger, CheckConstraint, Column, String, DateTime, Enum, ForeignKey, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -38,6 +38,7 @@ class LedgerEntry(Base):
     and the sum of debits in that group must always equal the sum of credits.
     """
     __tablename__ = "ledger_entries"
+    __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_ledger_entries_amount_positive"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
@@ -50,7 +51,7 @@ class LedgerEntry(Base):
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=True, index=True)
 
     direction = Column(Enum(LedgerEntryDirection), nullable=False)
-    amount_minor = Column(Integer, nullable=False)  # always positive; direction determines debit vs credit
+    amount_minor = Column(BigInteger, nullable=False)  # always positive; direction determines debit vs credit
     currency = Column(String(3), nullable=False)
 
     entry_type = Column(Enum(LedgerEntryType), nullable=False)
@@ -66,15 +67,20 @@ class WalletBalance(Base):
     ledger_entries table on every balance check. Updated transactionally alongside ledger writes.
     """
     __tablename__ = "wallet_balances"
+    __table_args__ = (
+        UniqueConstraint("merchant_id", "currency", name="uq_wallet_balances_merchant_currency"),
+        # available_balance_minor may go negative (a refund after a payout); settled never can
+        CheckConstraint("total_settled_minor >= 0", name="ck_wallet_balances_total_settled_not_negative"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False, index=True)
     currency = Column(String(3), nullable=False)
 
     # Funds recognized as owed to the merchant but not yet paid out (settled) to their bank account
-    available_balance_minor = Column(Integer, nullable=False, default=0)
+    available_balance_minor = Column(BigInteger, nullable=False, default=0)
     # Funds already scheduled/paid out — kept for auditing, doesn't reduce available_balance retroactively
-    total_settled_minor = Column(Integer, nullable=False, default=0)
+    total_settled_minor = Column(BigInteger, nullable=False, default=0)
 
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
