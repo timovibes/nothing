@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.unit_of_work import unit_of_work
 from app.api.deps import get_current_user
 from app.models.identity import User
 from app.repositories.ledger_repository import LedgerRepository
@@ -44,8 +45,8 @@ def _require_merchant_id(user: User) -> uuid.UUID:
 def get_wallet_balance(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     merchant_id = _require_merchant_id(current_user)
     repo = LedgerRepository(db)
-    wallet = repo.get_or_create_wallet(merchant_id, current_user.merchant.default_currency)
-    db.commit()
+    with unit_of_work(db):
+        wallet = repo.get_or_create_wallet(merchant_id, current_user.merchant.default_currency)
     return [wallet]
 
 

@@ -37,14 +37,14 @@ class FraudRepository:
     def add_blacklisted_card(self, merchant_id: uuid.UUID, card_fingerprint: str, reason: str | None) -> BlacklistedCard:
         entry = BlacklistedCard(merchant_id=merchant_id, card_fingerprint=card_fingerprint, reason=reason)
         self.db.add(entry)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(entry)
         return entry
 
     def add_blacklisted_ip(self, merchant_id: uuid.UUID, ip_address: str, reason: str | None) -> BlacklistedIP:
         entry = BlacklistedIP(merchant_id=merchant_id, ip_address=ip_address, reason=reason)
         self.db.add(entry)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(entry)
         return entry
 
@@ -82,7 +82,7 @@ class FraudRepository:
     def create_fraud_case(self, payment_intent_id: uuid.UUID, merchant_id: uuid.UUID, risk_score: int) -> FraudCase:
         case = FraudCase(payment_intent_id=payment_intent_id, merchant_id=merchant_id, risk_score=risk_score)
         self.db.add(case)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(case)
         return case
 
@@ -100,6 +100,6 @@ class FraudRepository:
         case.reviewed_by = reviewed_by
         case.reviewed_at = datetime.now(timezone.utc)
         self.db.add(case)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(case)
         return case

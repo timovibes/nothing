@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from app.core.unit_of_work import unit_of_work
 from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEntryType
 from app.repositories.settlement_repository import SettlementRepository
 from app.repositories.ledger_repository import LedgerRepository
@@ -39,46 +40,46 @@ class SettlementService:
         wallets = self.repo.get_all_wallets_with_positive_balance()
 
         for wallet in wallets:
-            amount_to_sweep = wallet.available_balance_minor
-            transaction_group_id = uuid.uuid4()
-            expected_arrival = datetime.now(timezone.utc) + timedelta(days=SETTLEMENT_DELAY_DAYS)
+            # Each merchant's sweep is its own transaction: one failing never undoes another's
+            with unit_of_work(self.db):
+                amount_to_sweep = wallet.available_balance_minor
+                transaction_group_id = uuid.uuid4()
+                expected_arrival = datetime.now(timezone.utc) + timedelta(days=SETTLEMENT_DELAY_DAYS)
 
-            # Leg 1: platform cash decreases (credit) — money is leaving the platform's account
-            self.ledger_repo.add_entry(
-                transaction_group_id=transaction_group_id,
-                account_type=LedgerAccountType.PLATFORM_CASH,
-                direction=LedgerEntryDirection.CREDIT,
-                amount_minor=amount_to_sweep,
-                currency=wallet.currency,
-                entry_type=LedgerEntryType.PAYOUT,
-                merchant_id=wallet.merchant_id,
-                description="Funds swept for payout to merchant bank account",
-            )
+                # Leg 1: platform cash decreases (credit) — money is leaving the platform's account
+                self.ledger_repo.add_entry(
+                    transaction_group_id=transaction_group_id,
+                    account_type=LedgerAccountType.PLATFORM_CASH,
+                    direction=LedgerEntryDirection.CREDIT,
+                    amount_minor=amount_to_sweep,
+                    currency=wallet.currency,
+                    entry_type=LedgerEntryType.PAYOUT,
+                    merchant_id=wallet.merchant_id,
+                    description="Funds swept for payout to merchant bank account",
+                )
 
-            # Leg 2: merchant_payable decreases (debit) — we no longer owe this, it's in transit
-            self.ledger_repo.add_entry(
-                transaction_group_id=transaction_group_id,
-                account_type=LedgerAccountType.MERCHANT_PAYABLE,
-                direction=LedgerEntryDirection.DEBIT,
-                amount_minor=amount_to_sweep,
-                currency=wallet.currency,
-                entry_type=LedgerEntryType.PAYOUT,
-                merchant_id=wallet.merchant_id,
-                description="Merchant payable cleared, funds now in transit",
-            )
+                # Leg 2: merchant_payable decreases (debit) — we no longer owe this, it's in transit
+                self.ledger_repo.add_entry(
+                    transaction_group_id=transaction_group_id,
+                    account_type=LedgerAccountType.MERCHANT_PAYABLE,
+                    direction=LedgerEntryDirection.DEBIT,
+                    amount_minor=amount_to_sweep,
+                    currency=wallet.currency,
+                    entry_type=LedgerEntryType.PAYOUT,
+                    merchant_id=wallet.merchant_id,
+                    description="Merchant payable cleared, funds now in transit",
+                )
 
-            payout = self.repo.create_payout(
-                merchant_id=wallet.merchant_id,
-                amount_minor=amount_to_sweep,
-                currency=wallet.currency,
-                expected_arrival_at=expected_arrival,
-                ledger_transaction_group_id=transaction_group_id,
-            )
+                payout = self.repo.create_payout(
+                    merchant_id=wallet.merchant_id,
+                    amount_minor=amount_to_sweep,
+                    currency=wallet.currency,
+                    expected_arrival_at=expected_arrival,
+                    ledger_transaction_group_id=transaction_group_id,
+                )
 
-            # Zero out the available balance now that it's been swept into a payout
-            self.ledger_repo.debit_wallet_for_settlement(wallet.merchant_id, wallet.currency, amount_to_sweep)
-
-            self.db.commit()
+                # Zero out the available balance now that it's been swept into a payout
+                self.ledger_repo.debit_wallet_for_settlement(wallet.merchant_id, wallet.currency, amount_to_sweep)
 
             results.append({
                 "merchant_id": wallet.merchant_id,
@@ -94,30 +95,31 @@ class SettlementService:
         paid_ids = []
 
         for payout in due_payouts:
-            self.repo.mark_paid(payout)
-            paid_ids.append(payout.id)
-            self.db.commit()
+            # Marking it paid, its webhook event and its email are one unit of work per payout
+            with unit_of_work(self.db):
+                self.repo.mark_paid(payout)
 
-            self.webhook_service.emit_event(
-                payout.merchant_id,
-                "payout.paid",
-                {
-                    "payout_id": str(payout.id),
-                    "amount_minor": payout.amount_minor,
-                    "currency": payout.currency,
-                },
-            )
-
-            merchant = self.merchant_repo.get_by_id(payout.merchant_id)
-            if merchant and merchant.business_email:
-                subject, body = build_payout_paid(payout.amount_minor, payout.currency)
-                self.notification_service.send_notification(
-                    merchant_id=payout.merchant_id,
-                    notification_type=NotificationType.PAYOUT_PAID,
-                    recipient_email=merchant.business_email,
-                    subject=subject,
-                    body=body,
+                self.webhook_service.emit_event(
+                    payout.merchant_id,
+                    "payout.paid",
+                    {
+                        "payout_id": str(payout.id),
+                        "amount_minor": payout.amount_minor,
+                        "currency": payout.currency,
+                    },
                 )
+
+                merchant = self.merchant_repo.get_by_id(payout.merchant_id)
+                if merchant and merchant.business_email:
+                    subject, body = build_payout_paid(payout.amount_minor, payout.currency)
+                    self.notification_service.send_notification(
+                        merchant_id=payout.merchant_id,
+                        notification_type=NotificationType.PAYOUT_PAID,
+                        recipient_email=merchant.business_email,
+                        subject=subject,
+                        body=body,
+                    )
+            paid_ids.append(payout.id)
 
         return paid_ids
 

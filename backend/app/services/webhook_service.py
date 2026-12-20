@@ -15,6 +15,7 @@ import httpx
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.unit_of_work import require_unit_of_work, unit_of_work
 from app.models.webhook import WebhookDeliveryStatus
 from app.repositories.webhook_repository import WebhookRepository
 from app.schemas.webhook import WebhookEndpointCreateRequest
@@ -31,12 +32,13 @@ class WebhookService:
 
     def register_endpoint(self, merchant_id: uuid.UUID, payload: WebhookEndpointCreateRequest):
         signing_secret = "whsec_" + secrets.token_urlsafe(32)
-        return self.repo.create_endpoint(
-            merchant_id=merchant_id,
-            url=str(payload.url),
-            signing_secret=signing_secret,
-            subscribed_events=payload.subscribed_events,
-        )
+        with unit_of_work(self.db):
+            return self.repo.create_endpoint(
+                merchant_id=merchant_id,
+                url=str(payload.url),
+                signing_secret=signing_secret,
+                subscribed_events=payload.subscribed_events,
+            )
 
     def list_endpoints(self, merchant_id: uuid.UUID):
         return self.repo.list_endpoints_for_merchant(merchant_id)
@@ -50,7 +52,11 @@ class WebhookService:
         webhook-worthy happens. Creates the event record and one pending delivery per
         subscribed endpoint. Actual HTTP sending happens separately (via Celery task),
         so a slow/down merchant endpoint never blocks the request that triggered this.
+
+        Runs inside the caller's unit of work: the event is stored if and only if the change
+        it announces is.
         """
+        require_unit_of_work(self.db)
         event = self.repo.create_event(merchant_id, event_type, payload)
 
         endpoints = self.repo.list_active_endpoints_for_event(merchant_id, event_type)
@@ -59,7 +65,6 @@ class WebhookService:
             delivery = self.repo.create_delivery(event.id, endpoint.id)
             delivery_ids.append(delivery.id)
 
-        self.db.commit()
         return delivery_ids
 
     def _sign_payload(self, secret: str, raw_body: str) -> str:
@@ -109,46 +114,32 @@ class WebhookService:
         except httpx.RequestError as e:
             error_message = str(e)[:1000]
 
-        self.repo.create_log(
-            webhook_delivery_id=delivery.id,
-            request_body=raw_body,
-            response_status_code=response_status_code,
-            response_body=response_body,
-            error_message=error_message,
-        )
-
         if succeeded:
-            self.repo.update_delivery_result(
-                delivery,
-                status=WebhookDeliveryStatus.SUCCEEDED,
-                response_status_code=response_status_code,
-                next_retry_at=None,
-            )
-            self.db.commit()
-            return WebhookDeliveryStatus.SUCCEEDED
-
-        # Failed — figure out if there's another retry left
-        attempt_index = delivery.attempt_count  # 0-based: this failed attempt is attempt_index+1
-        if attempt_index < len(RETRY_SCHEDULE_SECONDS):
-            delay_seconds = RETRY_SCHEDULE_SECONDS[attempt_index]
+            new_status, next_retry_at = WebhookDeliveryStatus.SUCCEEDED, None
+        elif delivery.attempt_count < len(RETRY_SCHEDULE_SECONDS):
+            # Failed with retries left. attempt_count is 0-based: this attempt is attempt_count+1.
+            delay_seconds = RETRY_SCHEDULE_SECONDS[delivery.attempt_count]
+            new_status = WebhookDeliveryStatus.FAILED
             next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+        else:
+            new_status, next_retry_at = WebhookDeliveryStatus.EXHAUSTED, None
+
+        # The log of this attempt and the delivery's new state are stored together
+        with unit_of_work(self.db):
+            self.repo.create_log(
+                webhook_delivery_id=delivery.id,
+                request_body=raw_body,
+                response_status_code=response_status_code,
+                response_body=response_body,
+                error_message=error_message,
+            )
             self.repo.update_delivery_result(
                 delivery,
-                status=WebhookDeliveryStatus.FAILED,
+                status=new_status,
                 response_status_code=response_status_code,
                 next_retry_at=next_retry_at,
             )
-            self.db.commit()
-            return WebhookDeliveryStatus.FAILED
-        else:
-            self.repo.update_delivery_result(
-                delivery,
-                status=WebhookDeliveryStatus.EXHAUSTED,
-                response_status_code=response_status_code,
-                next_retry_at=None,
-            )
-            self.db.commit()
-            return WebhookDeliveryStatus.EXHAUSTED
+        return new_status
 
     def process_due_deliveries(self) -> list[uuid.UUID]:
         due = self.repo.get_due_deliveries()

@@ -1,13 +1,14 @@
 """
 builds the subject/body for each notification type and sends it through the email
-adapter, recording the outcome regardless of success or failure.
+adapter once the transaction that triggered it commits, recording the outcome regardless
+of success or failure.
 """
 
 import uuid
 
 from sqlalchemy.orm import Session
 
-from app.core.database import SessionLocal
+from app.core.unit_of_work import after_commit, unit_of_work
 from app.models.notification import NotificationType, NotificationStatus
 from app.repositories.notification_repository import NotificationRepository
 from app.services.email_adapter import get_email_adapter
@@ -27,19 +28,27 @@ class NotificationService:
         subject: str,
         body: str,
         customer_id: uuid.UUID | None = None,
-    ):
-        result = self.email_adapter.send(to_email=recipient_email, subject=subject, body=body)
+    ) -> None:
+        """
+        Sends after the current unit of work commits, never before: a receipt must not go out
+        for a payment that then rolls back. Must be called inside unit_of_work(db).
+        """
 
-        return self.repo.create(
-            merchant_id=merchant_id,
-            customer_id=customer_id,
-            notification_type=notification_type,
-            recipient=recipient_email,
-            subject=subject,
-            body=body,
-            status=NotificationStatus.SENT if result.success else NotificationStatus.FAILED,
-            error_message=result.error_message,
-        )
+        def deliver():
+            result = self.email_adapter.send(to_email=recipient_email, subject=subject, body=body)
+            with unit_of_work(self.db):
+                self.repo.create(
+                    merchant_id=merchant_id,
+                    customer_id=customer_id,
+                    notification_type=notification_type,
+                    recipient=recipient_email,
+                    subject=subject,
+                    body=body,
+                    status=NotificationStatus.SENT if result.success else NotificationStatus.FAILED,
+                    error_message=result.error_message,
+                )
+
+        after_commit(self.db, deliver)
 
     def list_notifications(self, merchant_id: uuid.UUID):
         return self.repo.list_for_merchant(merchant_id)

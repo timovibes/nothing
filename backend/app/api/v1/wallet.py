@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.unit_of_work import unit_of_work
 from app.api.deps_apikey import get_merchant_from_api_key, AuthenticatedMerchant
 from app.repositories.ledger_repository import LedgerRepository
 from app.schemas.ledger import WalletBalanceResponse, LedgerEntryResponse
@@ -20,8 +21,8 @@ def get_balances(
     db: Session = Depends(get_db),
 ):
     repo = LedgerRepository(db)
-    wallet = repo.get_or_create_wallet(auth.merchant.id, auth.merchant.default_currency)
-    db.commit()
+    with unit_of_work(db):
+        wallet = repo.get_or_create_wallet(auth.merchant.id, auth.merchant.default_currency)
     return [wallet]
 
 
