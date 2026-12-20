@@ -1,0 +1,54 @@
+# Local services for development and tests.
+#
+#   docker compose up -d                      # Redis + Mailpit
+#   docker compose --profile postgres up -d   # also Postgres, if you don't run one locally
+#
+# Mailpit catches every email the app sends (signup codes, receipts): http://localhost:8025
+# The app's SMTP adapter always does STARTTLS + login, so Mailpit is set up to offer a
+# self-signed certificate and accept any credentials.
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit
+    restart: unless-stopped
+    environment:
+      MP_SMTP_TLS_CERT: "sans:localhost"
+      MP_SMTP_TLS_KEY: "sans:localhost"
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+  postgres:
+    image: postgres:18-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nothing
+      POSTGRES_PASSWORD: nothing
+      POSTGRES_DB: nothing
+    # 5433 on the host so it never collides with a locally installed Postgres on 5432.
+    # DATABASE_URL=postgresql+psycopg2://nothing:nothing@127.0.0.1:5433/nothing
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nothing"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
