@@ -147,7 +147,6 @@ def test_a_fraud_case_can_only_be_decided_once(api, merchant, admin_headers):
     assert_money_invariants()
 
 
-@known_bug("PR 1.2", "two creates with the same idempotency key race past the lookup and create two intents")
 def test_parallel_creates_with_one_idempotency_key_make_one_intent(merchant, monkeypatch):
     headers = merchant.key("sk_test")
     slow_down(monkeypatch, PaymentRepository, "find_by_idempotency_key")
