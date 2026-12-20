@@ -6,6 +6,7 @@ replace later, without touching anything else in the system.
 
 import random
 import string
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -44,7 +45,14 @@ class PaymentProcessorAdapter(ABC):
         ...
 
     @abstractmethod
-    def authorize(self, amount_minor: int, currency: str, payment_method_token: str) -> AuthorizationResult:
+    def authorize(
+        self, amount_minor: int, currency: str, payment_method_token: str, idempotency_key: str
+    ) -> AuthorizationResult:
+        """
+        Charges the card. A repeated idempotency_key must return the first call's result
+        without charging again: that is what makes it safe to retry after a crash or a
+        timeout, and it is how every real processor behaves.
+        """
         ...
 
 
@@ -79,7 +87,19 @@ class SandboxProcessorAdapter(PaymentProcessorAdapter):
             card_last4=digits_only[-4:] if len(digits_only) >= 4 else digits_only,
         )
 
-    def authorize(self, amount_minor: int, currency: str, payment_method_token: str) -> AuthorizationResult:
+    # Remembered per process, which is enough for a sandbox; a real processor keeps these ~24h
+    _results_by_idempotency_key: dict[str, AuthorizationResult] = {}
+    _lock = threading.Lock()
+
+    def authorize(
+        self, amount_minor: int, currency: str, payment_method_token: str, idempotency_key: str
+    ) -> AuthorizationResult:
+        with self._lock:
+            if idempotency_key not in self._results_by_idempotency_key:
+                self._results_by_idempotency_key[idempotency_key] = self._decide(amount_minor)
+            return self._results_by_idempotency_key[idempotency_key]
+
+    def _decide(self, amount_minor: int) -> AuthorizationResult:
         reference = f"sbx_{uuid.uuid4().hex[:16]}"
         last_two_digits = amount_minor % 100
 

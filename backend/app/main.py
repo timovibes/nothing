@@ -1,4 +1,5 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
@@ -6,12 +7,19 @@ from app.core.database import engine
 from app.core.redis import redis_client
 from app.core.config import settings
 from app.core.audit_middleware import AuditMiddleware
+from app.services.payment_state import PaymentIntentStateError
 from app.api.v1 import auth, merchants, payments, wallet, settlements, refunds, customers, webhooks, notifications, fraud, audit, admin, dashboard, checkout
 
 # Import models so SQLAlchemy/Alembic register them against Base.metadata
 from app.models import identity, merchant, customer, payment, ledger, settlement, refund, webhook, notification, fraud as fraud_model, audit as audit_model, admin as admin_model  # noqa: F401
 
 app = FastAPI(title=settings.APP_NAME)
+
+
+@app.exception_handler(PaymentIntentStateError)
+def payment_intent_state_error(request: Request, error: PaymentIntentStateError) -> JSONResponse:
+    # Usually a second request racing the first on the same intent: it lost, nothing changed
+    return JSONResponse(status_code=400, content={"detail": error.detail})
 
 app.add_middleware(
     CORSMiddleware,

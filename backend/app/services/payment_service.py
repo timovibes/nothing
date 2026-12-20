@@ -1,16 +1,18 @@
 """
 the actual payment business logic — tokenizing cards, creating intents, confirming/authorizing
-them through the processor adapter, and idempotency handling. Each public method that writes
-is one unit of work: a confirm stores its status, risk assessment, ledger postings and webhook
-event together or not at all.
+them through the processor adapter, idempotency handling, and manual fraud review decisions.
+Every status change goes through the state machine with a compare-and-set, and the
+processor is only ever called outside a database transaction, with an idempotency key.
 """
 import uuid
+from dataclasses import dataclass
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.unit_of_work import unit_of_work
+from app.models.fraud import FraudCaseStatus
 from app.models.payment import PaymentIntentStatus
 from app.repositories.payment_repository import PaymentRepository
 from app.services.processor_adapter import get_processor_adapter, AuthorizationOutcome
@@ -29,6 +31,20 @@ IDEMPOTENCY_CONSTRAINT = "uq_payment_intents_merchant_idempotency_key"
 def _violated_constraint(error: IntegrityError) -> str | None:
     diag = getattr(error.orig, "diag", None)
     return getattr(diag, "constraint_name", None)
+
+
+@dataclass(frozen=True)
+class _Charge:
+    """What the processor needs, copied out so no database transaction stays open during the call."""
+
+    intent_id: uuid.UUID
+    amount_minor: int
+    currency: str
+    payment_method_token: str
+
+    @classmethod
+    def of(cls, intent, payment_method) -> "_Charge":
+        return cls(intent.id, intent.amount_minor, intent.currency, payment_method.token)
 
 
 class PaymentService:
@@ -103,12 +119,30 @@ class PaymentService:
         billing_country: str | None = None,
         ip_address: str | None = None,
     ):
-        with unit_of_work(self.db):
-            return self._confirm_intent(
-                merchant_id, intent_id, payment_method_id, device_fingerprint, billing_country, ip_address
-            )
+        """
+        Three steps, so the processor is called exactly once per intent and never while a
+        database transaction is open:
+          A. claim: move the intent to processing (or declined, if blacklisted) with a
+             compare-and-set, and record the risk assessment. A second confirm racing this
+             one finds the status already changed and gets a 400.
+          B. charge: call the processor with an idempotency key, outside any transaction.
+          C. record: lock the intent, check it is still processing, and store the outcome
+             with its ledger postings and webhook event.
+        If C fails, the intent stays processing: retrying C with the same idempotency key
+        returns the same processor result, so it can never charge twice.
+        """
+        charge = self._claim_for_confirmation(
+            merchant_id, intent_id, payment_method_id, device_fingerprint, billing_country, ip_address
+        )
+        if charge is None:  # declined by a blacklist, or held for manual review
+            return self.get_intent(merchant_id, intent_id)
 
-    def _confirm_intent(
+        result = self._authorize(charge)
+        with unit_of_work(self.db):
+            intent = self._lock_intent(merchant_id, intent_id)
+            return self._record_authorization(intent, result)
+
+    def _claim_for_confirmation(
         self,
         merchant_id: uuid.UUID,
         intent_id: uuid.UUID,
@@ -116,74 +150,85 @@ class PaymentService:
         device_fingerprint: str | None,
         billing_country: str | None,
         ip_address: str | None,
-    ):
-        intent = self.get_intent(merchant_id, intent_id)
+    ) -> "_Charge | None":
+        with unit_of_work(self.db):
+            intent = self.get_intent(merchant_id, intent_id)
 
-        if intent.status != PaymentIntentStatus.REQUIRES_PAYMENT_METHOD:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Cannot confirm a payment intent in status '{intent.status.value}'",
+            if intent.status != PaymentIntentStatus.REQUIRES_PAYMENT_METHOD:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot confirm a payment intent in status '{intent.status.value}'",
+                )
+
+            payment_method = self.repo.get_payment_method(merchant_id, payment_method_id)
+            if payment_method is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment method not found")
+
+            # --- Fraud gate: hard blacklist check, BEFORE authorization ever runs ---
+            card_fingerprint = self.fraud_service.card_fingerprint(
+                payment_method.card_last4, payment_method.card_exp_month, payment_method.card_exp_year
+            )
+            block_reason = self.fraud_service.check_blacklists(merchant_id, card_fingerprint, ip_address)
+            if block_reason:
+                self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason=block_reason)
+                return None
+
+            # Claim the intent before anything else is written: the loser of a race stops here
+            self.repo.transition(intent, PaymentIntentStatus.PROCESSING, payment_method_id=payment_method.id)
+
+            # --- Risk scoring: soft gate, may route to manual review instead of processing ---
+            velocity_exceeded = self.fraud_service.check_velocity(payment_method.token)
+
+            has_customer = intent.customer_id is not None
+            customer_is_new = False
+            if has_customer and intent.customer is not None:
+                age_seconds = (datetime.now(timezone.utc) - intent.customer.created_at).total_seconds()
+                customer_is_new = age_seconds < 3600
+
+            billing_country_mismatch = bool(
+                billing_country and intent.merchant and billing_country.upper() != intent.merchant.country.upper()
             )
 
-        payment_method = self.repo.get_payment_method(merchant_id, payment_method_id)
-        if payment_method is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment method not found")
+            score, requires_review = self.fraud_service.assess_and_maybe_flag(
+                payment_intent_id=intent.id,
+                merchant_id=merchant_id,
+                amount_minor=intent.amount_minor,
+                has_customer=has_customer,
+                customer_is_new=customer_is_new,
+                velocity_exceeded=velocity_exceeded,
+                billing_country_mismatch=billing_country_mismatch,
+                device_fingerprint=device_fingerprint,
+                ip_address=ip_address,
+            )
 
-        # --- Fraud gate: hard blacklist check, BEFORE authorization ever runs ---
-        card_fingerprint = self.fraud_service.card_fingerprint(
-            payment_method.card_last4, payment_method.card_exp_month, payment_method.card_exp_year
-        )
-        block_reason = self.fraud_service.check_blacklists(merchant_id, card_fingerprint, ip_address)
-        if block_reason:
-            intent = self.repo.update_status(intent, PaymentIntentStatus.DECLINED, failure_reason=block_reason)
-            return intent
+            if requires_review:
+                # Held for manual review — do NOT call the processor. An admin resolves this
+                # through decide_fraud_case below.
+                return None
+            return _Charge.of(intent, payment_method)
 
-        # --- Risk scoring: soft gate, may route to manual review instead of processing ---
-        velocity_exceeded = self.fraud_service.check_velocity(payment_method.token)
-
-        has_customer = intent.customer_id is not None
-        customer_is_new = False
-        if has_customer and intent.customer is not None:
-            age_seconds = (datetime.now(timezone.utc) - intent.customer.created_at).total_seconds()
-            customer_is_new = age_seconds < 3600
-
-        billing_country_mismatch = bool(
-            billing_country and intent.merchant and billing_country.upper() != intent.merchant.country.upper()
-        )
-
-        score, requires_review = self.fraud_service.assess_and_maybe_flag(
-            payment_intent_id=intent.id,
-            merchant_id=merchant_id,
-            amount_minor=intent.amount_minor,
-            has_customer=has_customer,
-            customer_is_new=customer_is_new,
-            velocity_exceeded=velocity_exceeded,
-            billing_country_mismatch=billing_country_mismatch,
-            device_fingerprint=device_fingerprint,
-            ip_address=ip_address,
+    def _authorize(self, charge: "_Charge"):
+        # One attempt per intent until Phase 2 lets a declined intent be retried with another card
+        return self.processor.authorize(
+            amount_minor=charge.amount_minor,
+            currency=charge.currency,
+            payment_method_token=charge.payment_method_token,
+            idempotency_key=f"{charge.intent_id}:1",
         )
 
-        intent = self.repo.update_status(intent, PaymentIntentStatus.PROCESSING, payment_method_id=payment_method.id)
+    def _lock_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID):
+        intent = self.repo.lock_payment_intent(merchant_id, intent_id)
+        if intent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
+        return intent
 
-        if requires_review:
-            # Held for manual review — do NOT call the processor. An admin resolves this via
-            # the fraud case decision endpoint, which calls _finalize_authorization below.
-            return intent
-
-        return self._finalize_authorization(intent, payment_method, merchant_id)
-
-    def _finalize_authorization(self, intent, payment_method, merchant_id: uuid.UUID):
+    def _record_authorization(self, intent, result):
         """
-        The actual authorize call + outcome handling — factored out so a fraud case
-        approval (resolved later, possibly by an admin) can trigger the exact same
-        path a normal, low-risk payment would have taken immediately.
+        Stores a processor result on a locked, processing intent: the new status, plus for an
+        approval the ledger posting, and the webhook event and email. Runs inside the caller's
+        unit of work. The state machine refuses it if the intent is no longer processing.
         """
-        result = self.processor.authorize(
-            amount_minor=intent.amount_minor,
-            currency=intent.currency,
-            payment_method_token=payment_method.token,
-        )
-
+        merchant_id = intent.merchant_id
         event_payload = {
             "payment_intent_id": str(intent.id),
             "amount_minor": intent.amount_minor,
@@ -193,7 +238,7 @@ class PaymentService:
         merchant_email = intent.merchant.business_email if intent.merchant else None
 
         if result.outcome == AuthorizationOutcome.APPROVED:
-            intent = self.repo.update_status(intent, PaymentIntentStatus.SUCCEEDED)
+            intent = self.repo.transition(intent, PaymentIntentStatus.SUCCEEDED)
             self.ledger_service.record_successful_payment(
                 merchant_id=merchant_id,
                 payment_intent_id=intent.id,
@@ -214,7 +259,7 @@ class PaymentService:
                     customer_id=intent.customer_id,
                 )
         elif result.outcome == AuthorizationOutcome.DECLINED:
-            intent = self.repo.update_status(intent, PaymentIntentStatus.DECLINED, failure_reason=result.failure_reason)
+            intent = self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason=result.failure_reason)
             event_payload["failure_reason"] = result.failure_reason
             self.webhook_service.emit_event(merchant_id, "payment_intent.declined", event_payload)
 
@@ -229,22 +274,50 @@ class PaymentService:
                     body=body,
                     customer_id=intent.customer_id,
                 )
-        else:  # TIMEOUT
-            intent = self.repo.update_status(intent, PaymentIntentStatus.PROCESSING, failure_reason=result.failure_reason)
+        else:  # TIMEOUT: stays processing until the outcome is known (Phase 2 adds the recovery job)
+            intent = self.repo.transition(intent, PaymentIntentStatus.PROCESSING, failure_reason=result.failure_reason)
 
         return intent
 
-    def continue_after_fraud_review(self, merchant_id: uuid.UUID, intent_id: uuid.UUID, approved: bool):
-        """Called by the fraud case resolution endpoint once an admin makes a decision."""
+    def decide_fraud_case(self, case_id: uuid.UUID, approved: bool, reviewed_by: uuid.UUID):
+        """
+        An admin's decision on a payment held for review. Only a pending case can be decided,
+        once: a second decision gets a 409. An approval charges the card the same way confirm
+        does (outside a transaction, same idempotency key), then stores the decision and the
+        result together, so a failure in between leaves the case pending and safe to retry.
+        """
         with unit_of_work(self.db):
-            intent = self.get_intent(merchant_id, intent_id)
+            case = self._pending_case(self.fraud_service.get_fraud_case(case_id))
+            merchant_id, intent_id = case.merchant_id, case.payment_intent_id
+            charge = None
+            if approved:
+                intent = self.get_intent(merchant_id, intent_id)
+                payment_method = self.repo.get_payment_method(merchant_id, intent.payment_method_id)
+                charge = _Charge.of(intent, payment_method)
 
-            if not approved:
-                return self.repo.update_status(intent, PaymentIntentStatus.DECLINED, failure_reason="manual_review_rejected")
+        result = self._authorize(charge) if approved else None
 
-            payment_method = self.repo.get_payment_method(merchant_id, intent.payment_method_id)
-            return self._finalize_authorization(intent, payment_method, merchant_id)
-    
+        with unit_of_work(self.db):
+            case = self._pending_case(self.fraud_service.lock_fraud_case(case_id))
+            intent = self._lock_intent(merchant_id, intent_id)
+            self.fraud_service.record_decision(case, approved, reviewed_by)
+            if approved:
+                self._record_authorization(intent, result)
+            else:
+                self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason="manual_review_rejected")
+        return case
+
+    @staticmethod
+    def _pending_case(case):
+        if case is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fraud case not found")
+        if case.status != FraudCaseStatus.PENDING:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Fraud case was already decided: '{case.status.value}'",
+            )
+        return case
+
     def get_intent_for_checkout(self, intent_id: uuid.UUID, client_secret: str, merchant_id: uuid.UUID):
         """
         The Checkout-page-safe lookup: requires the exact client_secret for this intent
