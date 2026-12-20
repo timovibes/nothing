@@ -7,7 +7,7 @@ celery_app = Celery(
     "nothing",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
-    include=["app.workers.settlement_tasks", "app.workers.webhook_tasks", "app.workers.notification_tasks", "app.workers.report_tasks"],
+    include=["app.workers.settlement_tasks", "app.workers.webhook_tasks", "app.workers.notification_tasks", "app.workers.report_tasks", "app.workers.status_tasks"],
 )
 
 celery_app.conf.update(
@@ -30,5 +30,9 @@ celery_app.conf.beat_schedule = {
     "process-due-webhook-deliveries": {
         "task": "app.workers.webhook_tasks.process_due_webhook_deliveries_task",
         "schedule": 15.0,  # every 15 seconds — short interval matches our compressed retry schedule
+    },
+    "worker-heartbeat": {
+        "task": "app.workers.status_tasks.worker_heartbeat_task",
+        "schedule": 30.0,  # the API status page treats a heartbeat older than 2 minutes as "worker down"
     },
 }
