@@ -46,6 +46,66 @@ cd frontend
 npm run dev
 ```
 
+## 1b. Running it locally (Linux / macOS)
+
+### Prerequisites
+
+- Python 3.12 (the pinned dependencies don't support 3.14). [uv](https://docs.astral.sh/uv/) can install it per project.
+- Docker, for Redis and Mailpit (a local inbox that catches every email the app sends).
+- PostgreSQL: either a local install, or the one in `docker-compose.yml` (port 5433).
+
+### One-time setup
+
+```
+docker compose up -d                 # Redis + Mailpit; add --profile postgres for Postgres too
+createdb nothing                     # skip if you use the compose Postgres
+
+cd backend
+uv venv --python 3.12 venv
+uv pip install --python venv/bin/python -r requirements.txt
+```
+
+Create `backend/.env` with the keys listed in section 1, pointing at the local services:
+
+```
+DATABASE_URL=postgresql+psycopg2://<your-user>@/nothing?host=/var/run/postgresql
+# or, with the compose Postgres: postgresql+psycopg2://nothing:nothing@127.0.0.1:5433/nothing
+REDIS_URL=redis://127.0.0.1:6379/0
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_USERNAME=dev
+SMTP_PASSWORD=dev
+SMTP_FROM_EMAIL=noreply@nothing.local
+```
+
+Then `venv/bin/alembic upgrade head`. Signup verification codes and receipts show up at http://localhost:8025.
+
+### Three terminals, every time you run it
+
+```
+cd backend && venv/bin/uvicorn app.main:app --reload --port 8000
+cd backend && venv/bin/celery -A app.core.celery_app worker --beat --loglevel=info
+cd frontend && npm run dev
+```
+
+## 1c. Running the tests
+
+The tests run the real app against a real Postgres database (`nothing_test`, created and
+rebuilt from the migrations on every run) and Redis DB 15. They never touch your dev
+database: the suite refuses to start unless the database name ends in `_test`.
+
+```
+cd backend
+venv/bin/pytest
+```
+
+Override the defaults with `TEST_DATABASE_URL` and `TEST_REDIS_URL` if your setup differs.
+
+Tests marked `known_bug` (in `tests/test_known_bugs.py`) reproduce money bugs that are
+not fixed yet, so they are *expected* to fail and show up as `xfailed`. When a fix makes
+one pass, the run fails with `XPASS(strict)`: delete that test's `@known_bug` marker as
+part of the fix. CI (`.github/workflows/backend-tests.yml`) runs the same suite on every push.
+
 ## 2. Getting API keys
 
 There are always **two keys per mode**, a publishable key (`pk_`) and a secret
