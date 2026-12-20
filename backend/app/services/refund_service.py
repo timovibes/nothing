@@ -39,7 +39,9 @@ class RefundService:
             return self._create_refund(merchant_id, payment_intent_id, payload)
 
     def _create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest):
-        intent = self.payment_repo.get_payment_intent(merchant_id, payment_intent_id)
+        # Locking the intent makes a second refund wait here until this one commits, so it
+        # sees this refund in the total below instead of both passing the same check.
+        intent = self.payment_repo.lock_payment_intent(merchant_id, payment_intent_id)
         if intent is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
 

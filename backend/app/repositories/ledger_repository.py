@@ -4,6 +4,7 @@ direct database queries for writing ledger entries and reading/updating wallet b
 
 import uuid
 
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -61,24 +62,43 @@ class LedgerRepository:
         )
         return self.find_wallet(merchant_id, currency)
 
-    def credit_wallet(self, merchant_id: uuid.UUID, currency: str, amount_minor: int) -> WalletBalance:
+    def lock_wallet(self, wallet_id: uuid.UUID) -> WalletBalance | None:
+        """Row-locks a wallet for the rest of the transaction; the payout sweep reads its balance this way."""
+        return (
+            self.db.query(WalletBalance)
+            .filter(WalletBalance.id == wallet_id)
+            .with_for_update()
+            .populate_existing()
+            .one_or_none()
+        )
+
+    def _change_wallet(self, merchant_id: uuid.UUID, currency: str, available_delta: int, settled_delta: int = 0) -> WalletBalance:
+        """
+        Applies the change in SQL (balance = balance + delta) instead of reading the balance
+        into Python and writing it back, so two changes landing together both count.
+        """
         wallet = self.get_or_create_wallet(merchant_id, currency)
-        wallet.available_balance_minor += amount_minor
-        self.db.add(wallet)
+        self.db.execute(
+            update(WalletBalance)
+            .where(WalletBalance.id == wallet.id)
+            .values(
+                available_balance_minor=WalletBalance.available_balance_minor + available_delta,
+                total_settled_minor=WalletBalance.total_settled_minor + settled_delta,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.db.expire(wallet)  # reload the new balance on next access
         return wallet
 
+    def credit_wallet(self, merchant_id: uuid.UUID, currency: str, amount_minor: int) -> WalletBalance:
+        return self._change_wallet(merchant_id, currency, amount_minor)
+
     def debit_wallet_for_settlement(self, merchant_id: uuid.UUID, currency: str, amount_minor: int) -> WalletBalance:
-        wallet = self.get_or_create_wallet(merchant_id, currency)
-        wallet.available_balance_minor -= amount_minor
-        wallet.total_settled_minor += amount_minor
-        self.db.add(wallet)
-        return wallet
-    
+        return self._change_wallet(merchant_id, currency, -amount_minor, settled_delta=amount_minor)
+
     def debit_wallet_for_refund(self, merchant_id: uuid.UUID, currency: str, amount_minor: int) -> WalletBalance:
-        wallet = self.get_or_create_wallet(merchant_id, currency)
-        wallet.available_balance_minor -= amount_minor
-        self.db.add(wallet)
-        return wallet
+        # Can go negative (a refund after the balance was paid out); recovered from the next payout
+        return self._change_wallet(merchant_id, currency, -amount_minor)
 
     def get_entries_for_transaction(self, transaction_group_id: uuid.UUID) -> list[LedgerEntry]:
         return self.db.query(LedgerEntry).filter(LedgerEntry.transaction_group_id == transaction_group_id).all()

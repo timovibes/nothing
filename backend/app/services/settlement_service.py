@@ -37,11 +37,17 @@ class SettlementService:
         because the platform's obligation to the merchant is now in transit to their bank.
         """
         results = []
-        wallets = self.repo.get_all_wallets_with_positive_balance()
+        wallet_ids = [wallet.id for wallet in self.repo.get_all_wallets_with_positive_balance()]
 
-        for wallet in wallets:
+        for wallet_id in wallet_ids:
             # Each merchant's sweep is its own transaction: one failing never undoes another's
             with unit_of_work(self.db):
+                # Lock the wallet and read the balance now, not from the list above: a payment
+                # landing meanwhile then waits for this sweep and is added on top afterwards,
+                # instead of being overwritten, and a second sweep can't pay the same money out.
+                wallet = self.ledger_repo.lock_wallet(wallet_id)
+                if wallet is None or wallet.available_balance_minor <= 0:
+                    continue
                 amount_to_sweep = wallet.available_balance_minor
                 transaction_group_id = uuid.uuid4()
                 expected_arrival = datetime.now(timezone.utc) + timedelta(days=SETTLEMENT_DELAY_DAYS)
@@ -97,7 +103,8 @@ class SettlementService:
         for payout in due_payouts:
             # Marking it paid, its webhook event and its email are one unit of work per payout
             with unit_of_work(self.db):
-                self.repo.mark_paid(payout)
+                if not self.repo.mark_paid(payout):
+                    continue  # another worker paid it first
 
                 self.webhook_service.emit_event(
                     payout.merchant_id,
