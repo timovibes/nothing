@@ -6,7 +6,7 @@ instead of a secret key.
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -28,6 +28,8 @@ from app.schemas.refund import RefundCreateRequest
 from app.schemas.customer import CustomerCreateRequest
 from app.services.customer_service import CustomerService
 from app.schemas.webhook import WebhookEndpointCreateRequest, WebhookEndpointResponse
+from app.schemas.api_status import ApiStatusResponse, UsageRange
+from app.services.api_status_service import ApiStatusService
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard"])
 
@@ -45,6 +47,17 @@ def get_wallet_balance(current_user: User = Depends(get_current_user), db: Sessi
     wallet = repo.get_or_create_wallet(merchant_id, current_user.merchant.default_currency)
     db.commit()
     return [wallet]
+
+
+@router.get("/api-status", response_model=ApiStatusResponse)
+def get_api_status(
+    range_: UsageRange = Query("24h", alias="range"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """System health plus this merchant's own API calls (made with its sk_/pk_ keys)."""
+    merchant_id = _require_merchant_id(current_user)
+    return ApiStatusService(db).merchant_status(merchant_id, range_)
 
 
 @router.get("/payment-intents", response_model=list[PaymentIntentResponse])
