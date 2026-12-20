@@ -6,7 +6,7 @@
 import enum
 import uuid
 
-from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, func, Boolean, Float
+from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, func, Boolean, Float, Index
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from app.core.database import Base
@@ -14,7 +14,7 @@ from app.core.database import Base
 
 class ActorType(str, enum.Enum):
     USER = "user"              # a dashboard-logged-in human (via JWT)
-    MERCHANT_API_KEY = "merchant_api_key"  # a merchant's backend calling via sk_test/sk_live
+    MERCHANT_API_KEY = "merchant_api_key"  # a merchant API key: sk_ from their backend, pk_ from browser checkout
     SYSTEM = "system"          # background jobs (Celery tasks) acting without a human/API key
     ANONYMOUS = "anonymous"    # unauthenticated request (e.g. failed login attempt)
 
@@ -31,7 +31,17 @@ class ApiLog(Base):
     latency_ms = Column(Float, nullable=False)
     ip_address = Column(String(45), nullable=True)
 
+    # Which kind of API key made the call ("sk_test", "pk_live", ...), or null for dashboard
+    # (JWT) and anonymous requests. Null rows are not counted as API calls on the status page.
+    api_key_type = Column(String(20), nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        # The status page aggregates by merchant over a time window, and platform-wide by time
+        Index("ix_api_logs_merchant_id_created_at", "merchant_id", "created_at"),
+        Index("ix_api_logs_created_at", "created_at"),
+    )
 
 
 class AuditLog(Base):

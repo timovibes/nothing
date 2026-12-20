@@ -9,6 +9,7 @@ import logging
 import re
 import time
 import uuid
+from dataclasses import dataclass
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -53,35 +54,52 @@ def parse_entity_from_path(path: str) -> tuple[str, uuid.UUID | None]:
     return entity_type, entity_id
 
 
-async def resolve_actor(request: Request, db) -> tuple[ActorType, uuid.UUID | None, uuid.UUID | None]:
-    """Returns (actor_type, actor_id, merchant_id) — best-effort, never raises."""
+@dataclass
+class Actor:
+    actor_type: ActorType
+    actor_id: uuid.UUID | None = None
+    merchant_id: uuid.UUID | None = None
+    api_key_type: str | None = None  # "sk_test", "pk_live", ... when an API key made the call
+
+
+API_KEY_PREFIXES = ("sk_test_", "sk_live_", "pk_test_", "pk_live_")
+
+
+async def resolve_actor(request: Request, db) -> Actor:
+    """Best-effort: who made this request. Never raises."""
     auth_header = request.headers.get("authorization", "")
     if not auth_header.startswith("Bearer "):
-        return ActorType.ANONYMOUS, None, None
+        return Actor(ActorType.ANONYMOUS)
 
     token = auth_header[len("Bearer "):]
 
-    if token.startswith("sk_test_") or token.startswith("sk_live_"):
+    # Secret keys (merchant servers) and publishable keys (browser checkout) both belong to a merchant
+    if token.startswith(API_KEY_PREFIXES):
         try:
             hashed = hash_api_key(token)
             repo = MerchantRepository(db)
             api_key_record = repo.get_active_key_by_hash(hashed)
             if api_key_record:
-                return ActorType.MERCHANT_API_KEY, api_key_record.merchant_id, api_key_record.merchant_id
+                return Actor(
+                    ActorType.MERCHANT_API_KEY,
+                    actor_id=api_key_record.merchant_id,
+                    merchant_id=api_key_record.merchant_id,
+                    api_key_type=api_key_record.key_type.value,
+                )
         except Exception:
             pass
-        return ActorType.ANONYMOUS, None, None
+        return Actor(ActorType.ANONYMOUS)
 
     payload = decode_access_token(token)
     if payload:
         try:
             user_id = uuid.UUID(payload.get("sub"))
             merchant_id = uuid.UUID(payload["merchant_id"]) if payload.get("merchant_id") else None
-            return ActorType.USER, user_id, merchant_id
+            return Actor(ActorType.USER, actor_id=user_id, merchant_id=merchant_id)
         except (ValueError, TypeError):
             pass
 
-    return ActorType.ANONYMOUS, None, None
+    return Actor(ActorType.ANONYMOUS)
 
 
 class AuditMiddleware(BaseHTTPMiddleware):
@@ -107,7 +125,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
 
         db = SessionLocal()
         try:
-            actor_type, actor_id, merchant_id = await resolve_actor(request, db)
+            actor = await resolve_actor(request, db)
 
             audit_repo = AuditRepository(db)
 
@@ -117,7 +135,8 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 status_code=response.status_code,
                 latency_ms=latency_ms,
                 ip_address=ip_address,
-                merchant_id=merchant_id,
+                merchant_id=actor.merchant_id,
+                api_key_type=actor.api_key_type,
             )
 
             if request.method in MUTATING_METHODS:
@@ -130,9 +149,9 @@ class AuditMiddleware(BaseHTTPMiddleware):
                         parsed_body = None
 
                 audit_repo.create_audit_log(
-                    actor_type=actor_type,
-                    actor_id=actor_id,
-                    merchant_id=merchant_id,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    merchant_id=actor.merchant_id,
                     action=request.method,
                     entity_type=entity_type,
                     entity_id=entity_id,
