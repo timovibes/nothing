@@ -1,0 +1,252 @@
+"""
+Shared helpers for the test suite: merchant/admin factories, HTTP helpers for the payment
+flow, a way to fire requests at the same instant, and the money invariants every test
+ends with.
+"""
+
+import threading
+import time
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.database import SessionLocal
+from app.core.security import create_access_token, hash_password
+from app.main import app
+from app.models.identity import User, UserRole
+from app.models.ledger import LedgerAccountType, LedgerEntry, LedgerEntryDirection, LedgerEntryType, WalletBalance
+from app.models.merchant import KycStatus
+from app.models.payment import PaymentIntent, PaymentIntentStatus
+from app.models.refund import Refund, RefundStatus
+from app.repositories.merchant_repository import MerchantRepository
+from app.schemas.merchant import MerchantCreateRequest
+from app.services.merchant_service import MerchantService
+
+TEST_CARD = {"card_number": "4242424242424242", "exp_month": 12, "exp_year": 2030, "cvv": "123"}
+
+_password_hash = None
+
+
+def known_bug(fixed_by: str, summary: str):
+    """
+    Marks a test that reproduces a known bug from the review. It is expected to fail with an
+    AssertionError until the fix lands; strict=True then turns the unexpected pass into a
+    failure, which is the signal to delete this marker. Any other exception (a broken test,
+    a crash) still fails normally instead of hiding behind the xfail.
+    """
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"known bug, fix planned in {fixed_by}: {summary}")
+
+
+def new_client(raise_server_exceptions: bool = True) -> TestClient:
+    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
+
+
+def bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+# ---------- factories ----------
+
+@dataclass
+class TestMerchant:
+    __test__ = False  # not a test class, despite the name
+
+    id: uuid.UUID
+    email: str
+    keys: dict[str, str] = field(default_factory=dict)  # "sk_test" -> raw key, etc.
+
+    def key(self, name: str) -> dict:
+        return bearer(self.keys[name])
+
+
+def _create_user(db, role: UserRole, email: str) -> User:
+    global _password_hash
+    if _password_hash is None:
+        _password_hash = hash_password("correct-horse-battery-staple")
+    user = User(email=email, hashed_password=_password_hash, full_name="Test User", role=role, is_email_verified=True)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def create_merchant(live: bool = False) -> TestMerchant:
+    """A merchant with a fresh test key pair, plus a live pair if live=True (KYC approved)."""
+    db = SessionLocal()
+    try:
+        email = f"owner-{uuid.uuid4().hex[:8]}@example.com"
+        user = _create_user(db, UserRole.MERCHANT_OWNER, email)
+        service = MerchantService(db)
+        merchant = service.create_merchant_for_user(
+            user, MerchantCreateRequest(business_name="Test Shop", business_email=email, country="KE", default_currency="KES")
+        )
+        # The keys issued at creation are not returned, so regenerate to get the raw values
+        issued = service.regenerate_test_keys(merchant.id)
+        if live:
+            MerchantRepository(db).update_kyc_status(merchant, KycStatus.APPROVED)
+            issued += service.issue_live_keys_if_approved(merchant.id)
+        keys = {k.raw_key[:7]: k.raw_key for k in issued}
+        return TestMerchant(id=merchant.id, email=email, keys=keys)
+    finally:
+        db.close()
+
+
+def create_admin_headers() -> dict:
+    db = SessionLocal()
+    try:
+        admin = _create_user(db, UserRole.ADMIN, f"admin-{uuid.uuid4().hex[:8]}@example.com")
+        return bearer(create_access_token(str(admin.id), UserRole.ADMIN.value))
+    finally:
+        db.close()
+
+
+# ---------- payment flow over HTTP (secret-key routes unless noted) ----------
+
+def create_intent(client: TestClient, headers: dict, amount_minor: int, **extra):
+    body = {"amount_minor": amount_minor, "currency": "kes", "description": "test order", **extra}
+    return client.post("/api/v1/payments/payment-intents", json=body, headers=headers)
+
+
+def tokenize(client: TestClient, headers: dict) -> str:
+    response = client.post("/api/v1/payments/payment-methods", json=TEST_CARD, headers=headers)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def confirm(client: TestClient, headers: dict, intent_id: str, payment_method_id: str):
+    return client.post(
+        f"/api/v1/payments/payment-intents/{intent_id}/confirm",
+        json={"payment_method_id": payment_method_id},
+        headers=headers,
+    )
+
+
+def pay(client: TestClient, headers: dict, amount_minor: int) -> dict:
+    """Create, tokenize and confirm in one go. Returns the confirmed intent as JSON."""
+    created = create_intent(client, headers, amount_minor)
+    assert created.status_code == 201, created.text
+    confirmed = confirm(client, headers, created.json()["id"], tokenize(client, headers))
+    assert confirmed.status_code == 200, confirmed.text
+    return confirmed.json()
+
+
+def refund(client: TestClient, headers: dict, intent_id: str, amount_minor: int | None = None):
+    body = {} if amount_minor is None else {"amount_minor": amount_minor}
+    return client.post(f"/api/v1/payments/payment-intents/{intent_id}/refunds", json=body, headers=headers)
+
+
+# ---------- concurrency ----------
+
+def run_concurrently(*fns, timeout: float = 30):
+    """
+    Runs each function in its own thread, released at the same instant by a barrier.
+    Returns their results in order. Re-raises the first exception a function raised.
+    """
+    barrier = threading.Barrier(len(fns))
+    results: list = [None] * len(fns)
+    errors: list = [None] * len(fns)
+
+    def runner(index, fn):
+        barrier.wait()
+        try:
+            results[index] = fn()
+        except BaseException as exc:  # surfaced below, in the test's own thread
+            errors[index] = exc
+
+    threads = [threading.Thread(target=runner, args=(i, fn), daemon=True) for i, fn in enumerate(fns)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout)
+    if any(thread.is_alive() for thread in threads):
+        raise RuntimeError(f"concurrent calls still running after {timeout}s, likely a deadlock")
+    for exc in errors:
+        if exc is not None:
+            raise exc
+    return results
+
+
+def slow_down(monkeypatch, owner, method_name: str, seconds: float = 0.3):
+    """
+    Makes owner.method_name sleep after it returns. Used to hold a race window open so
+    concurrency bugs reproduce every run instead of occasionally. Patches an internal
+    method, so if a refactor renames it, point this at the new equivalent step.
+    """
+    original = getattr(owner, method_name)
+
+    def slowed(*args, **kwargs):
+        result = original(*args, **kwargs)
+        time.sleep(seconds)
+        return result
+
+    monkeypatch.setattr(owner, method_name, slowed)
+
+
+# ---------- invariants ----------
+
+def assert_money_invariants():
+    """
+    Checks, from committed data only, the rules that must hold whatever happened:
+      1. every ledger transaction group balances (debits == credits)
+      2. a succeeded payment has exactly one payment posting; any other status has none
+      3. refunds never exceed the payment they refund
+      4. one wallet per merchant+currency, and its balance equals what the ledger says
+         the merchant is owed (merchant_payable credits minus debits)
+    """
+    db = SessionLocal()
+    try:
+        problems: list[str] = []
+        entries = db.query(LedgerEntry).all()
+
+        totals = defaultdict(lambda: [0, 0])
+        for e in entries:
+            totals[e.transaction_group_id][0 if e.direction == LedgerEntryDirection.DEBIT else 1] += e.amount_minor
+        for group_id, (debits, credits) in totals.items():
+            if debits != credits:
+                problems.append(f"ledger group {group_id} is unbalanced: debits {debits} != credits {credits}")
+
+        refunded = defaultdict(int)
+        for r in db.query(Refund).filter(Refund.status == RefundStatus.SUCCEEDED):
+            refunded[r.payment_intent_id] += r.amount_minor
+
+        for intent in db.query(PaymentIntent).all():
+            postings = {
+                e.transaction_group_id
+                for e in entries
+                if e.reference_id == intent.id and e.entry_type == LedgerEntryType.PAYMENT_SETTLEMENT
+            }
+            expected = 1 if intent.status == PaymentIntentStatus.SUCCEEDED else 0
+            if len(postings) != expected:
+                problems.append(
+                    f"intent {intent.id} ({intent.amount_minor} {intent.currency}, status {intent.status.value}) "
+                    f"has {len(postings)} payment postings, expected {expected}"
+                )
+            if refunded[intent.id] > intent.amount_minor:
+                problems.append(f"intent {intent.id} refunded {refunded[intent.id]} of only {intent.amount_minor}")
+
+        owed = defaultdict(int)
+        for e in entries:
+            if e.account_type == LedgerAccountType.MERCHANT_PAYABLE:
+                owed[(e.merchant_id, e.currency)] += e.amount_minor if e.direction == LedgerEntryDirection.CREDIT else -e.amount_minor
+
+        seen = set()
+        for wallet in db.query(WalletBalance).all():
+            key = (wallet.merchant_id, wallet.currency)
+            if key in seen:
+                problems.append(f"duplicate wallet for merchant {key[0]} in {key[1]}")
+            seen.add(key)
+            if wallet.available_balance_minor != owed.get(key, 0):
+                problems.append(
+                    f"wallet for merchant {key[0]} in {key[1]} shows {wallet.available_balance_minor}, "
+                    f"but the ledger says the merchant is owed {owed.get(key, 0)}"
+                )
+        for key, amount in owed.items():
+            if key not in seen and amount != 0:
+                problems.append(f"ledger says merchant {key[0]} is owed {amount} {key[1]} but there is no wallet")
+
+        assert not problems, "money invariants violated:\n  " + "\n  ".join(problems)
+    finally:
+        db.close()
