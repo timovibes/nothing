@@ -9,6 +9,7 @@ import uuid
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.unit_of_work import unit_of_work
 from app.models.payment import PaymentIntentStatus
 from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEntryType
 from app.repositories.payment_repository import PaymentRepository
@@ -30,6 +31,14 @@ class RefundService:
         self.notification_service = NotificationService(db)
     
     def create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest):
+        """
+        One unit of work: the ledger reversal, the refund row, the wallet debit and the webhook
+        event commit together. The confirmation email goes out only after that.
+        """
+        with unit_of_work(self.db):
+            return self._create_refund(merchant_id, payment_intent_id, payload)
+
+    def _create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest):
         intent = self.payment_repo.get_payment_intent(merchant_id, payment_intent_id)
         if intent is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
@@ -95,9 +104,7 @@ class RefundService:
 
         # This can legitimately go negative — that's intentional, see comment above
         self.ledger_repo.debit_wallet_for_refund(merchant_id, intent.currency, refund_amount)
-
-        self.db.commit()
-        self.db.refresh(refund)
+        self.db.flush()  # assigns refund.id for the webhook payload
 
         self.webhook_service.emit_event(
             merchant_id,

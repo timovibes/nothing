@@ -37,7 +37,7 @@ class NotificationRepository:
             error_message=error_message,
         )
         self.db.add(notification)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(notification)
         return notification
 

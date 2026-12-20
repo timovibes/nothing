@@ -20,7 +20,7 @@ class WebhookRepository:
             subscribed_events=subscribed_events,
         )
         self.db.add(endpoint)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(endpoint)
         return endpoint
 

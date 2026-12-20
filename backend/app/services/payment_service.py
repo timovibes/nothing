@@ -1,12 +1,15 @@
 """
 the actual payment business logic — tokenizing cards, creating intents, confirming/authorizing
-them through the processor adapter, and idempotency handling.
+them through the processor adapter, and idempotency handling. Each public method that writes
+is one unit of work: a confirm stores its status, risk assessment, ledger postings and webhook
+event together or not at all.
 """
 import uuid
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.unit_of_work import unit_of_work
 from app.models.payment import PaymentIntentStatus
 from app.repositories.payment_repository import PaymentRepository
 from app.services.processor_adapter import get_processor_adapter, AuthorizationOutcome
@@ -36,14 +39,15 @@ class PaymentService:
             exp_year=payload.exp_year,
             cvv=payload.cvv,
         )
-        return self.repo.create_payment_method(
-            merchant_id=merchant_id,
-            token=result.token,
-            card_brand=result.card_brand,
-            card_last4=result.card_last4,
-            exp_month=payload.exp_month,
-            exp_year=payload.exp_year,
-        )
+        with unit_of_work(self.db):
+            return self.repo.create_payment_method(
+                merchant_id=merchant_id,
+                token=result.token,
+                card_brand=result.card_brand,
+                card_last4=result.card_last4,
+                exp_month=payload.exp_month,
+                exp_year=payload.exp_year,
+            )
 
     def create_intent(self, merchant_id: uuid.UUID, is_live_mode: bool, payload: PaymentIntentCreateRequest):
         if payload.idempotency_key:
@@ -51,15 +55,16 @@ class PaymentService:
             if existing is not None:
                 return existing
 
-        return self.repo.create_payment_intent(
-            merchant_id=merchant_id,
-            amount_minor=payload.amount_minor,
-            currency=payload.currency.upper(),
-            description=payload.description,
-            idempotency_key=payload.idempotency_key,
-            is_live_mode="live" if is_live_mode else "test",
-            customer_id=payload.customer_id,
-        )
+        with unit_of_work(self.db):
+            return self.repo.create_payment_intent(
+                merchant_id=merchant_id,
+                amount_minor=payload.amount_minor,
+                currency=payload.currency.upper(),
+                description=payload.description,
+                idempotency_key=payload.idempotency_key,
+                is_live_mode="live" if is_live_mode else "test",
+                customer_id=payload.customer_id,
+            )
 
     def get_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID):
         intent = self.repo.get_payment_intent(merchant_id, intent_id)
@@ -78,6 +83,20 @@ class PaymentService:
         device_fingerprint: str | None = None,
         billing_country: str | None = None,
         ip_address: str | None = None,
+    ):
+        with unit_of_work(self.db):
+            return self._confirm_intent(
+                merchant_id, intent_id, payment_method_id, device_fingerprint, billing_country, ip_address
+            )
+
+    def _confirm_intent(
+        self,
+        merchant_id: uuid.UUID,
+        intent_id: uuid.UUID,
+        payment_method_id: uuid.UUID,
+        device_fingerprint: str | None,
+        billing_country: str | None,
+        ip_address: str | None,
     ):
         intent = self.get_intent(merchant_id, intent_id)
 
@@ -198,13 +217,14 @@ class PaymentService:
 
     def continue_after_fraud_review(self, merchant_id: uuid.UUID, intent_id: uuid.UUID, approved: bool):
         """Called by the fraud case resolution endpoint once an admin makes a decision."""
-        intent = self.get_intent(merchant_id, intent_id)
+        with unit_of_work(self.db):
+            intent = self.get_intent(merchant_id, intent_id)
 
-        if not approved:
-            return self.repo.update_status(intent, PaymentIntentStatus.DECLINED, failure_reason="manual_review_rejected")
+            if not approved:
+                return self.repo.update_status(intent, PaymentIntentStatus.DECLINED, failure_reason="manual_review_rejected")
 
-        payment_method = self.repo.get_payment_method(merchant_id, intent.payment_method_id)
-        return self._finalize_authorization(intent, payment_method, merchant_id)
+            payment_method = self.repo.get_payment_method(merchant_id, intent.payment_method_id)
+            return self._finalize_authorization(intent, payment_method, merchant_id)
     
     def get_intent_for_checkout(self, intent_id: uuid.UUID, client_secret: str, merchant_id: uuid.UUID):
         """

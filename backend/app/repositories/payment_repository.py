@@ -31,7 +31,7 @@ class PaymentRepository:
             card_exp_year=exp_year,
         )
         self.db.add(pm)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(pm)
         return pm
 
@@ -70,7 +70,7 @@ class PaymentRepository:
             status=PaymentIntentStatus.REQUIRES_PAYMENT_METHOD,
         )
         self.db.add(intent)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(intent)
         return intent
 
@@ -93,7 +93,7 @@ class PaymentRepository:
             intent.payment_method_id = payment_method_id
         intent.failure_reason = failure_reason
         self.db.add(intent)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(intent)
         return intent
 

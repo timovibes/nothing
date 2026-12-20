@@ -8,6 +8,7 @@ import hashlib
 import uuid
 
 from app.core.redis import redis_client
+from app.core.unit_of_work import require_unit_of_work, unit_of_work
 from app.repositories.fraud_repository import FraudRepository
 from app.models.fraud import FraudCaseStatus
 
@@ -96,7 +97,11 @@ class FraudService:
         device_fingerprint: str | None,
         ip_address: str | None,
     ) -> tuple[int, bool]:
-        """Returns (score, requires_manual_review). Always records the assessment regardless of outcome."""
+        """
+        Returns (score, requires_manual_review). Always records the assessment regardless of
+        outcome, inside the confirm's unit of work.
+        """
+        require_unit_of_work(self.db)
         score, reasons = self.calculate_risk_score(
             amount_minor=amount_minor,
             has_customer=has_customer,
@@ -118,14 +123,15 @@ class FraudService:
         if requires_review:
             self.repo.create_fraud_case(payment_intent_id, merchant_id, score)
 
-        self.db.commit()
         return score, requires_review
 
     def add_blacklisted_card(self, merchant_id: uuid.UUID, card_fingerprint: str, reason: str | None):
-        return self.repo.add_blacklisted_card(merchant_id, card_fingerprint, reason)
+        with unit_of_work(self.db):
+            return self.repo.add_blacklisted_card(merchant_id, card_fingerprint, reason)
 
     def add_blacklisted_ip(self, merchant_id: uuid.UUID, ip_address: str, reason: str | None):
-        return self.repo.add_blacklisted_ip(merchant_id, ip_address, reason)
+        with unit_of_work(self.db):
+            return self.repo.add_blacklisted_ip(merchant_id, ip_address, reason)
 
     def list_risk_assessments(self, merchant_id: uuid.UUID):
         return self.repo.list_assessments_for_merchant(merchant_id)
@@ -137,8 +143,9 @@ class FraudService:
         return self.repo.get_fraud_case(case_id)
 
     def resolve_fraud_case(self, case_id: uuid.UUID, approved: bool, reviewed_by: uuid.UUID):
-        case = self.repo.get_fraud_case(case_id)
-        if case is None:
-            return None
-        status = FraudCaseStatus.APPROVED if approved else FraudCaseStatus.REJECTED
-        return self.repo.resolve_case(case, status, reviewed_by)
+        with unit_of_work(self.db):
+            case = self.repo.get_fraud_case(case_id)
+            if case is None:
+                return None
+            status = FraudCaseStatus.APPROVED if approved else FraudCaseStatus.REJECTED
+            return self.repo.resolve_case(case, status, reviewed_by)

@@ -8,6 +8,7 @@ import uuid
 
 from sqlalchemy.orm import Session
 
+from app.core.unit_of_work import require_unit_of_work
 from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEntryType
 from app.repositories.ledger_repository import LedgerRepository
 
@@ -32,6 +33,8 @@ class LedgerService:
         amount_minor: int,
         currency: str,
     ) -> dict:
+        """Posts inside the caller's unit of work, so the payment and its ledger entries commit together."""
+        require_unit_of_work(self.db)
         fee_minor = self.calculate_fee(amount_minor)
         net_to_merchant_minor = amount_minor - fee_minor
 
@@ -80,7 +83,7 @@ class LedgerService:
             description=f"Platform fee ({FEE_PERCENTAGE * 100:.1f}% + {FEE_FIXED_MINOR} minor units flat)",
         )
 
-        # Balance check — total debits must equal total credits before we ever commit
+        # Balance check — total debits must equal total credits before anything is committed
         total_debits = amount_minor
         total_credits = net_to_merchant_minor + fee_minor
         assert total_debits == total_credits, (
@@ -89,8 +92,6 @@ class LedgerService:
 
         # Update the merchant's available balance so it reflects this payment immediately
         self.repo.credit_wallet(merchant_id, currency, net_to_merchant_minor)
-
-        self.db.commit()
 
         return {
             "transaction_group_id": transaction_group_id,

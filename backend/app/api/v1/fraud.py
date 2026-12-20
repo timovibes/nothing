@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.unit_of_work import unit_of_work
 from app.api.deps import get_current_user, require_admin
 from app.api.deps_apikey import get_merchant_from_api_key, AuthenticatedMerchant
 from app.models.identity import User
@@ -79,10 +80,13 @@ def decide_fraud_case(
     if case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fraud case not found")
 
-    updated_case = fraud_service.resolve_fraud_case(case_id, payload.approved, admin.id)
+    # The decision and what it does to the held payment are one unit of work: a case is never
+    # marked approved while its payment failed to go through, or the other way round.
+    with unit_of_work(db):
+        updated_case = fraud_service.resolve_fraud_case(case_id, payload.approved, admin.id)
 
-    # Now actually continue (or decline) the held payment intent based on this decision
-    payment_service = PaymentService(db)
-    payment_service.continue_after_fraud_review(case.merchant_id, case.payment_intent_id, payload.approved)
+        # Now actually continue (or decline) the held payment intent based on this decision
+        payment_service = PaymentService(db)
+        payment_service.continue_after_fraud_review(case.merchant_id, case.payment_intent_id, payload.approved)
 
     return updated_case
