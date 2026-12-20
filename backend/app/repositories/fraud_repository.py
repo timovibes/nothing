@@ -92,6 +92,16 @@ class FraudRepository:
     def get_fraud_case(self, case_id: uuid.UUID) -> FraudCase | None:
         return self.db.query(FraudCase).filter(FraudCase.id == case_id).first()
 
+    def lock_fraud_case(self, case_id: uuid.UUID) -> FraudCase | None:
+        """Row-locks the case, so only one decision can see it pending. Locked before its intent."""
+        return (
+            self.db.query(FraudCase)
+            .filter(FraudCase.id == case_id)
+            .with_for_update()
+            .populate_existing()
+            .one_or_none()
+        )
+
     def list_pending_cases(self) -> list[FraudCase]:
         return self.db.query(FraudCase).filter(FraudCase.status == FraudCaseStatus.PENDING).order_by(FraudCase.created_at.asc()).all()
 

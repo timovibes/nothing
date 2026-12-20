@@ -153,7 +153,12 @@ def test_ledger_posting_outside_a_unit_of_work_is_refused(merchant):
 
 # ---------- the money paths ----------
 
-def test_crash_after_the_ledger_posting_rolls_back_the_whole_confirm(api, merchant, mailbox, monkeypatch):
+def test_crash_while_recording_a_charge_rolls_back_everything_after_the_claim(api, merchant, mailbox, monkeypatch):
+    # Since PR 1.3 a confirm commits in steps: claim (intent -> processing, risk assessment),
+    # then the processor call, then the result. A crash in the last step rolls back that step
+    # whole: no status change, ledger posting, wallet credit, webhook or email. The intent
+    # stays processing, because the card may already be charged: confirming it again must be
+    # refused, not charge twice. Phase 2's recovery job finishes such intents.
     headers = merchant.key("sk_test")
     intent_id = create_intent(api, headers, 500_000).json()["id"]
     payment_method_id = tokenize(api, headers)
@@ -165,19 +170,16 @@ def test_crash_after_the_ledger_posting_rolls_back_the_whole_confirm(api, mercha
 
     assert crashed.status_code == 500
     intent = _intent(intent_id)
-    assert intent.status == PaymentIntentStatus.REQUIRES_PAYMENT_METHOD
-    assert intent.payment_method_id is None
+    assert intent.status == PaymentIntentStatus.PROCESSING
+    assert _count(RiskAssessment) == 1  # committed with the claim
     assert _count(LedgerEntry) == 0
-    assert _count(RiskAssessment) == 0
     assert _count(WebhookEvent) == 0
     assert _count(Notification) == 0
     assert _wallet_balance(merchant.id) == 0
-    assert mailbox.sent == [], "a receipt went out for a payment that was rolled back"
+    assert mailbox.sent == [], "a receipt went out for a payment whose result was rolled back"
     assert_money_invariants()
 
-    # Nothing is stuck: the same intent can be confirmed again
-    retried = confirm(api, headers, intent_id, payment_method_id)
-    assert retried.status_code == 200 and retried.json()["status"] == "succeeded"
+    assert confirm(api, headers, intent_id, payment_method_id).status_code == 400
     assert_money_invariants()
 
 

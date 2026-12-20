@@ -4,9 +4,11 @@ direct database queries for payment methods and payment intents.
 
 import uuid
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.models.payment import PaymentMethod, PaymentIntent, PaymentIntentStatus
+from app.services.payment_state import PaymentIntentStateError, PaymentIntentStateMachine
 
 
 class PaymentRepository:
@@ -81,19 +83,47 @@ class PaymentRepository:
             .first()
         )
 
-    def update_status(
+    def lock_payment_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID) -> PaymentIntent | None:
+        """
+        Reads the intent with a row lock held until the transaction ends, so whatever is
+        decided from its status (a refund, a fraud decision, a result) can't be raced. Lock
+        order is always fraud case, then intent, then wallet.
+        """
+        return (
+            self.db.query(PaymentIntent)
+            .filter(PaymentIntent.id == intent_id, PaymentIntent.merchant_id == merchant_id)
+            .with_for_update()
+            .populate_existing()
+            .one_or_none()
+        )
+
+    def transition(
         self,
         intent: PaymentIntent,
         status: PaymentIntentStatus,
         payment_method_id: uuid.UUID | None = None,
         failure_reason: str | None = None,
     ) -> PaymentIntent:
-        intent.status = status
+        """
+        Moves the intent to a new status if the state machine allows it, and only if the row
+        still has the status this session read. Another request that moved it first makes
+        the update match no row, which raises instead of overwriting their change.
+        """
+        read_status = intent.status
+        PaymentIntentStateMachine.check(intent.id, read_status, status)
+
+        values = {"status": status, "failure_reason": failure_reason}
         if payment_method_id is not None:
-            intent.payment_method_id = payment_method_id
-        intent.failure_reason = failure_reason
-        self.db.add(intent)
-        self.db.flush()
+            values["payment_method_id"] = payment_method_id
+        result = self.db.execute(
+            update(PaymentIntent)
+            .where(PaymentIntent.id == intent.id, PaymentIntent.status == read_status)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            self.db.refresh(intent)
+            raise PaymentIntentStateError(intent.id, intent.status, status)
         self.db.refresh(intent)
         return intent
 

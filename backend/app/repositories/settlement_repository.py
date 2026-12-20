@@ -3,6 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.models.settlement import Payout, PayoutStatus
@@ -41,11 +42,19 @@ class SettlementRepository:
             query = query.filter(Payout.expected_arrival_at <= datetime.now(timezone.utc))
         return query.all()
 
-    def mark_paid(self, payout: Payout) -> Payout:
-        payout.status = PayoutStatus.PAID
-        payout.paid_at = datetime.now(timezone.utc)
-        self.db.add(payout)
-        return payout
+    def mark_paid(self, payout: Payout) -> bool:
+        """
+        in_transit -> paid, only if it is still in transit. Returns False when another worker
+        got there first, so its webhook and email are not sent twice.
+        """
+        result = self.db.execute(
+            update(Payout)
+            .where(Payout.id == payout.id, Payout.status == PayoutStatus.IN_TRANSIT)
+            .values(status=PayoutStatus.PAID, paid_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)
+        )
+        self.db.expire(payout)
+        return result.rowcount == 1
 
     def list_for_merchant(self, merchant_id: uuid.UUID) -> list[Payout]:
         return (

@@ -142,10 +142,11 @@ class FraudService:
     def get_fraud_case(self, case_id: uuid.UUID):
         return self.repo.get_fraud_case(case_id)
 
-    def resolve_fraud_case(self, case_id: uuid.UUID, approved: bool, reviewed_by: uuid.UUID):
-        with unit_of_work(self.db):
-            case = self.repo.get_fraud_case(case_id)
-            if case is None:
-                return None
-            status = FraudCaseStatus.APPROVED if approved else FraudCaseStatus.REJECTED
-            return self.repo.resolve_case(case, status, reviewed_by)
+    def lock_fraud_case(self, case_id: uuid.UUID):
+        return self.repo.lock_fraud_case(case_id)
+
+    def record_decision(self, case, approved: bool, reviewed_by: uuid.UUID):
+        """Stores an admin's decision on a locked, pending case, inside the caller's unit of work."""
+        require_unit_of_work(self.db)
+        status = FraudCaseStatus.APPROVED if approved else FraudCaseStatus.REJECTED
+        return self.repo.resolve_case(case, status, reviewed_by)
