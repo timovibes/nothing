@@ -33,21 +33,22 @@ from tests.support import (
 )
 
 
-@known_bug("PR 1.1 + 1.5", "a succeeded intent is committed before its ledger posting, and fee > amount crashes in between")
-def test_payment_too_small_for_the_fee_leaves_no_half_written_state(merchant):
+@known_bug("PR 1.5", "an amount smaller than the fee is accepted, then the confirm fails with a server error")
+def test_payment_too_small_for_the_fee_is_rejected_cleanly(merchant):
     # Fee is 2.9% + 3,000 flat, so anything under ~3,091 minor units costs more than it brings in.
-    # Today: the intent is committed as succeeded, then the ledger raises, the customer gets a 500,
-    # and the merchant sees a success with no money and no webhook. Either rejecting the amount up
-    # front or rolling everything back is a correct fix.
+    # Since PR 1.1 the failed confirm rolls back completely (checked first, so it can't regress
+    # while this stays a known bug); the customer still gets a 500. Rejecting the amount when the
+    # intent is created, or the confirm with a 4xx, is a correct fix.
     client = new_client(raise_server_exceptions=False)
     headers = merchant.key("sk_test")
 
     created = create_intent(client, headers, 1_000)  # KES 10.00
+    confirmed = None
     if created.status_code == 201:
         confirmed = confirm(client, headers, created.json()["id"], tokenize(client, headers))
-        assert confirmed.status_code != 500, "customer got a server error while confirming"
 
     assert_money_invariants()
+    assert confirmed is None or confirmed.status_code != 500, "customer got a server error while confirming"
 
 
 @known_bug("PR 1.3", "two confirms of one intent both pass the status check, so the card is charged twice")
