@@ -19,9 +19,11 @@ class AuditRepository:
         latency_ms: float,
         ip_address: str | None,
         merchant_id: uuid.UUID | None,
+        api_key_type: str | None = None,
     ) -> ApiLog:
         log = ApiLog(
             merchant_id=merchant_id,
+            api_key_type=api_key_type,
             method=method,
             path=path,
             status_code=status_code,

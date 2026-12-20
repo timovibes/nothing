@@ -21,3 +21,13 @@ export function formatDate(isoString: string): string {
 export function shortId(id: string): string {
   return id.slice(0, 8) + "…";
 }
+
+export function pluralCalls(n: number): string {
+  return `${n.toLocaleString()} ${n === 1 ? "call" : "calls"}`;
+}
+
+export function formatPercent(part: number, total: number): string {
+  if (total === 0 || part === 0) return "0%";
+  const pct = (part / total) * 100;
+  return pct < 0.1 ? "<0.1%" : `${pct.toFixed(pct < 10 ? 1 : 0)}%`;
+}
