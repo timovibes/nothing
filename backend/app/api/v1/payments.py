@@ -30,7 +30,7 @@ def tokenize_card(
     db: Session = Depends(get_db),
 ):
     service = PaymentService(db)
-    return service.tokenize_card(auth.merchant.id, payload)
+    return service.tokenize_card(auth.merchant.id, payload, livemode=auth.livemode)
 
 
 @router.post("/payment-intents", response_model=PaymentIntentResponse, status_code=status.HTTP_201_CREATED)
@@ -40,7 +40,7 @@ def create_payment_intent(
     db: Session = Depends(get_db),
 ):
     service = PaymentService(db)
-    return service.create_intent(auth.merchant.id, auth.is_live_mode, payload)
+    return service.create_intent(auth.merchant.id, payload, livemode=auth.livemode)
 
 
 @router.get("/payment-intents/{intent_id}", response_model=PaymentIntentResponse)
@@ -50,7 +50,7 @@ def get_payment_intent(
     db: Session = Depends(get_db),
 ):
     service = PaymentService(db)
-    return service.get_intent(auth.merchant.id, intent_id)
+    return service.get_intent(auth.merchant.id, intent_id, livemode=auth.livemode)
 
 
 @router.get("/payment-intents", response_model=list[PaymentIntentResponse])
@@ -59,7 +59,7 @@ def list_payment_intents(
     db: Session = Depends(get_db),
 ):
     service = PaymentService(db)
-    return service.list_intents(auth.merchant.id)
+    return service.list_intents(auth.merchant.id, livemode=auth.livemode)
 
 
 @router.post("/payment-intents/{intent_id}/confirm", response_model=PaymentIntentResponse)
@@ -79,4 +79,5 @@ def confirm_payment_intent(
         device_fingerprint=payload.device_fingerprint,
         billing_country=payload.billing_country,
         ip_address=client_ip,
+        livemode=auth.livemode,
     )

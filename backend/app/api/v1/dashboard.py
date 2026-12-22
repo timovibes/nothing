@@ -5,6 +5,7 @@ instead of a secret key.
 """
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -35,6 +36,11 @@ from app.services.api_status_service import ApiStatusService
 router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard"])
 
 
+def dashboard_livemode(mode: Literal["test", "live"] = Query("test")) -> bool:
+    """Which side the dashboard is looking at. Like an API key, it sees one mode at a time."""
+    return mode == "live"
+
+
 def _require_merchant_id(user: User) -> uuid.UUID:
     if user.merchant_id is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This user has no merchant account yet")
@@ -42,11 +48,15 @@ def _require_merchant_id(user: User) -> uuid.UUID:
 
 
 @router.get("/wallet-balance", response_model=list[WalletBalanceResponse])
-def get_wallet_balance(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_wallet_balance(
+    livemode: bool = Depends(dashboard_livemode),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     merchant_id = _require_merchant_id(current_user)
     repo = LedgerRepository(db)
     with unit_of_work(db):
-        wallet = repo.get_or_create_wallet(merchant_id, current_user.merchant.default_currency)
+        wallet = repo.get_or_create_wallet(merchant_id, current_user.merchant.default_currency, livemode=livemode)
     return [wallet]
 
 
@@ -62,23 +72,35 @@ def get_api_status(
 
 
 @router.get("/payment-intents", response_model=list[PaymentIntentResponse])
-def list_payment_intents(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_payment_intents(
+    livemode: bool = Depends(dashboard_livemode),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     merchant_id = _require_merchant_id(current_user)
     service = PaymentService(db)
-    return service.list_intents(merchant_id)
+    return service.list_intents(merchant_id, livemode=livemode)
 
 
 @router.get("/payouts", response_model=list[PayoutResponse])
-def list_payouts(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_payouts(
+    livemode: bool = Depends(dashboard_livemode),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     merchant_id = _require_merchant_id(current_user)
     service = SettlementService(db)
-    return service.list_payouts_for_merchant(merchant_id)
+    return service.list_payouts_for_merchant(merchant_id, livemode=livemode)
 
 @router.get("/refunds", response_model=list[RefundResponse])
-def list_refunds(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_refunds(
+    livemode: bool = Depends(dashboard_livemode),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     merchant_id = _require_merchant_id(current_user)
     service = RefundService(db)
-    return service.list_refunds_for_merchant(merchant_id)
+    return service.list_refunds_for_merchant(merchant_id, livemode=livemode)
 
 
 @router.get("/customers", response_model=list[CustomerResponse])
@@ -97,21 +119,26 @@ def list_webhook_endpoints(current_user: User = Depends(get_current_user), db: S
 
 
 @router.get("/webhook-deliveries", response_model=list[WebhookDeliveryResponse])
-def list_webhook_deliveries(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_webhook_deliveries(
+    livemode: bool = Depends(dashboard_livemode),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     merchant_id = _require_merchant_id(current_user)
     service = WebhookService(db)
-    return service.list_deliveries(merchant_id)
+    return service.list_deliveries(merchant_id, livemode=livemode)
 
 @router.post("/payment-intents/{intent_id}/refund", response_model=RefundResponse, status_code=201)
 def create_refund_from_dashboard(
     intent_id: uuid.UUID,
     payload: RefundCreateRequest,
+    livemode: bool = Depends(dashboard_livemode),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     merchant_id = _require_merchant_id(current_user)
     service = RefundService(db)
-    return service.create_refund(merchant_id, intent_id, payload)
+    return service.create_refund(merchant_id, intent_id, payload, livemode=livemode)
 
 @router.post("/customers", response_model=CustomerResponse, status_code=201)
 def create_customer_from_dashboard(

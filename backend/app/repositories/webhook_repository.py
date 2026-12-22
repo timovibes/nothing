@@ -44,8 +44,8 @@ class WebhookRepository:
         )
 
     # --- Events ---
-    def create_event(self, merchant_id: uuid.UUID, event_type: str, payload: dict) -> WebhookEvent:
-        event = WebhookEvent(merchant_id=merchant_id, event_type=event_type, payload=payload)
+    def create_event(self, merchant_id: uuid.UUID, event_type: str, payload: dict, *, livemode: bool) -> WebhookEvent:
+        event = WebhookEvent(merchant_id=merchant_id, event_type=event_type, payload=payload, livemode=livemode)
         self.db.add(event)
         self.db.flush()
         return event
@@ -89,11 +89,11 @@ class WebhookRepository:
         self.db.add(delivery)
         return delivery
 
-    def list_deliveries_for_merchant(self, merchant_id: uuid.UUID) -> list[WebhookDelivery]:
+    def list_deliveries_for_merchant(self, merchant_id: uuid.UUID, *, livemode: bool) -> list[WebhookDelivery]:
         return (
             self.db.query(WebhookDelivery)
             .join(WebhookEvent, WebhookDelivery.webhook_event_id == WebhookEvent.id)
-            .filter(WebhookEvent.merchant_id == merchant_id)
+            .filter(WebhookEvent.merchant_id == merchant_id, WebhookEvent.livemode == livemode)
             .order_by(WebhookDelivery.created_at.desc())
             .all()
         )

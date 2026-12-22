@@ -22,7 +22,7 @@ def get_balances(
 ):
     repo = LedgerRepository(db)
     with unit_of_work(db):
-        wallet = repo.get_or_create_wallet(auth.merchant.id, auth.merchant.default_currency)
+        wallet = repo.get_or_create_wallet(auth.merchant.id, auth.merchant.default_currency, livemode=auth.livemode)
     return [wallet]
 
 
@@ -32,4 +32,4 @@ def get_ledger_history(
     db: Session = Depends(get_db),
 ):
     repo = LedgerRepository(db)
-    return repo.get_entries_for_merchant(auth.merchant.id)
+    return repo.get_entries_for_merchant(auth.merchant.id, livemode=auth.livemode)

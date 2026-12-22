@@ -41,7 +41,7 @@ def list_deliveries(
     db: Session = Depends(get_db),
 ):
     service = WebhookService(db)
-    return service.list_deliveries(auth.merchant.id)
+    return service.list_deliveries(auth.merchant.id, livemode=auth.livemode)
 
 
 # --- TEST-ONLY ENDPOINT ---

@@ -32,6 +32,7 @@ class PaymentMethodResponse(BaseModel):
     card_last4: str
     card_exp_month: int
     card_exp_year: int
+    livemode: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -64,7 +65,7 @@ class PaymentIntentResponse(BaseModel):
     status: PaymentIntentStatus
     description: str | None
     failure_reason: str | None
-    is_live_mode: str
+    livemode: bool
     client_secret: str | None   # <-- add this. Safe here: only the merchant's own sk_-authenticated
                                 # backend ever sees this response shape, never the browser directly.
     created_at: datetime
@@ -77,7 +78,7 @@ class PaymentIntentResponse(BaseModel):
 class PaymentIntentCheckoutResponse(BaseModel):
     """
     What the Checkout page is allowed to see about an intent — deliberately excludes
-    merchant_id, idempotency_key, is_live_mode internals, etc.
+    merchant_id, idempotency_key, livemode internals, etc.
     """
     id: uuid.UUID
     amount_minor: int

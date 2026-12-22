@@ -6,7 +6,7 @@ of the intent's own status field.
 import enum
 import uuid
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, String, DateTime, Enum, ForeignKey, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, String, DateTime, Enum, ForeignKey, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -27,6 +27,8 @@ class Refund(Base):
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False, index=True)
 
     amount_minor = Column(BigInteger, nullable=False)
+    # Test or live money. Set from the API key that created the row; the two never mix.
+    livemode = Column(Boolean, nullable=False)
     currency = Column(String(3), nullable=False)
 
     status = Column(Enum(RefundStatus), nullable=False, default=RefundStatus.SUCCEEDED)

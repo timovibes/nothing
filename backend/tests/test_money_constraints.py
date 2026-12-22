@@ -96,8 +96,8 @@ def test_a_merchants_first_two_payments_racing_share_one_wallet(merchant, monkey
         "UPDATE wallet_balances SET total_settled_minor = -1",
     ],
 )
-def test_the_database_refuses_zero_and_negative_amounts(api, merchant, statement):
-    headers = merchant.key("sk_test")
+def test_the_database_refuses_zero_and_negative_amounts(api, live_merchant, statement):
+    headers = live_merchant.key("sk_live")
     paid = pay(api, headers, 500_000)
     assert refund(api, headers, paid["id"], 100_000).status_code == 201
     db = SessionLocal()
@@ -110,13 +110,13 @@ def test_the_database_refuses_zero_and_negative_amounts(api, merchant, statement
         db.close()
 
 
-def test_the_database_refuses_a_second_wallet_for_the_same_merchant_and_currency(merchant):
+def test_the_database_refuses_a_second_wallet_for_the_same_merchant_currency_and_mode(merchant):
     db = SessionLocal()
     try:
         for _ in range(2):
-            db.add(WalletBalance(id=uuid.uuid4(), merchant_id=merchant.id, currency="KES",
+            db.add(WalletBalance(id=uuid.uuid4(), merchant_id=merchant.id, currency="KES", livemode=False,
                                  available_balance_minor=0, total_settled_minor=0))
-        with pytest.raises(IntegrityError, match="uq_wallet_balances_merchant_currency"):
+        with pytest.raises(IntegrityError, match="uq_wallet_balances_merchant_currency_mode"):
             db.flush()
         db.rollback()
     finally:

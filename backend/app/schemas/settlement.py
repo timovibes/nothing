@@ -12,6 +12,7 @@ class PayoutResponse(BaseModel):
     id: uuid.UUID
     amount_minor: int
     currency: str
+    livemode: bool
     status: PayoutStatus
     failure_reason: str | None
     initiated_at: datetime

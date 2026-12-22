@@ -8,14 +8,29 @@ from sqlalchemy.orm import Session
 
 from app.models.settlement import Payout, PayoutStatus
 from app.models.ledger import WalletBalance
+from app.models.merchant import KycStatus, Merchant
 
 
 class SettlementRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def get_all_wallets_with_positive_balance(self) -> list[WalletBalance]:
-        return self.db.query(WalletBalance).filter(WalletBalance.available_balance_minor > 0).all()
+    def get_wallets_due_for_payout(self) -> list[WalletBalance]:
+        """
+        Only real money goes to a bank: live wallets with a positive balance, of merchants whose
+        KYC is approved. Test-mode balances are never paid out. (PR 1.6 adds a payout freeze
+        for merchants whose wallet doesn't reconcile with the ledger.)
+        """
+        return (
+            self.db.query(WalletBalance)
+            .join(Merchant, Merchant.id == WalletBalance.merchant_id)
+            .filter(
+                WalletBalance.livemode.is_(True),
+                WalletBalance.available_balance_minor > 0,
+                Merchant.kyc_status == KycStatus.APPROVED,
+            )
+            .all()
+        )
 
     def create_payout(
         self,
@@ -24,6 +39,8 @@ class SettlementRepository:
         currency: str,
         expected_arrival_at: datetime,
         ledger_transaction_group_id: uuid.UUID,
+        *,
+        livemode: bool,
     ) -> Payout:
         payout = Payout(
             merchant_id=merchant_id,
@@ -32,6 +49,7 @@ class SettlementRepository:
             status=PayoutStatus.IN_TRANSIT,
             expected_arrival_at=expected_arrival_at,
             ledger_transaction_group_id=ledger_transaction_group_id,
+            livemode=livemode,
         )
         self.db.add(payout)
         return payout
@@ -56,10 +74,10 @@ class SettlementRepository:
         self.db.expire(payout)
         return result.rowcount == 1
 
-    def list_for_merchant(self, merchant_id: uuid.UUID) -> list[Payout]:
+    def list_for_merchant(self, merchant_id: uuid.UUID, *, livemode: bool) -> list[Payout]:
         return (
             self.db.query(Payout)
-            .filter(Payout.merchant_id == merchant_id)
+            .filter(Payout.merchant_id == merchant_id, Payout.livemode == livemode)
             .order_by(Payout.initiated_at.desc())
             .all()
         )

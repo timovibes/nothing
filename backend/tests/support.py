@@ -21,6 +21,7 @@ from app.models.ledger import LedgerAccountType, LedgerEntry, LedgerEntryDirecti
 from app.models.merchant import KycStatus
 from app.models.payment import PaymentIntent, PaymentIntentStatus
 from app.models.refund import Refund, RefundStatus
+from app.models.settlement import Payout
 from app.repositories.merchant_repository import MerchantRepository
 from app.schemas.merchant import MerchantCreateRequest
 from app.services.merchant_service import MerchantService
@@ -198,8 +199,10 @@ def assert_money_invariants():
       1. every ledger transaction group balances (debits == credits)
       2. a succeeded payment has exactly one payment posting; any other status has none
       3. refunds never exceed the payment they refund
-      4. one wallet per merchant+currency, and its balance equals what the ledger says
-         the merchant is owed (merchant_payable credits minus debits)
+      4. one wallet per merchant+currency+mode, and its balance equals what the ledger
+         says the merchant is owed in that mode (merchant_payable credits minus debits)
+      5. test and live money never mix: every leg of a ledger group, and every refund,
+         payout and ledger posting, is in the mode of the payment or wallet it belongs to
     """
     db = SessionLocal()
     try:
@@ -207,17 +210,35 @@ def assert_money_invariants():
         entries = db.query(LedgerEntry).all()
 
         totals = defaultdict(lambda: [0, 0])
+        group_modes = defaultdict(set)
         for e in entries:
             totals[e.transaction_group_id][0 if e.direction == LedgerEntryDirection.DEBIT else 1] += e.amount_minor
+            group_modes[e.transaction_group_id].add(e.livemode)
         for group_id, (debits, credits) in totals.items():
             if debits != credits:
                 problems.append(f"ledger group {group_id} is unbalanced: debits {debits} != credits {credits}")
+            if len(group_modes[group_id]) > 1:
+                problems.append(f"ledger group {group_id} mixes test and live entries")
+
+        intents = {intent.id: intent for intent in db.query(PaymentIntent).all()}
 
         refunded = defaultdict(int)
-        for r in db.query(Refund).filter(Refund.status == RefundStatus.SUCCEEDED):
-            refunded[r.payment_intent_id] += r.amount_minor
+        for r in db.query(Refund).all():
+            if r.status == RefundStatus.SUCCEEDED:
+                refunded[r.payment_intent_id] += r.amount_minor
+            if r.livemode != intents[r.payment_intent_id].livemode:
+                problems.append(f"refund {r.id} is not in the mode of the payment it refunds")
 
-        for intent in db.query(PaymentIntent).all():
+        for e in entries:
+            intent = intents.get(e.reference_id)
+            if intent is not None and e.livemode != intent.livemode:
+                problems.append(f"ledger entry {e.id} ({e.entry_type.value}) is not in the mode of its payment")
+
+        for payout in db.query(Payout).all():
+            if payout.livemode is not True:
+                problems.append(f"payout {payout.id} pays out test-mode money")
+
+        for intent in intents.values():
             postings = {
                 e.transaction_group_id
                 for e in entries
@@ -235,22 +256,26 @@ def assert_money_invariants():
         owed = defaultdict(int)
         for e in entries:
             if e.account_type == LedgerAccountType.MERCHANT_PAYABLE:
-                owed[(e.merchant_id, e.currency)] += e.amount_minor if e.direction == LedgerEntryDirection.CREDIT else -e.amount_minor
+                owed[(e.merchant_id, e.currency, e.livemode)] += e.amount_minor if e.direction == LedgerEntryDirection.CREDIT else -e.amount_minor
+
+        def describe(key):
+            merchant_id, currency, livemode = key
+            return f"merchant {merchant_id} in {currency} ({'live' if livemode else 'test'})"
 
         seen = set()
         for wallet in db.query(WalletBalance).all():
-            key = (wallet.merchant_id, wallet.currency)
+            key = (wallet.merchant_id, wallet.currency, wallet.livemode)
             if key in seen:
-                problems.append(f"duplicate wallet for merchant {key[0]} in {key[1]}")
+                problems.append(f"duplicate wallet for {describe(key)}")
             seen.add(key)
             if wallet.available_balance_minor != owed.get(key, 0):
                 problems.append(
-                    f"wallet for merchant {key[0]} in {key[1]} shows {wallet.available_balance_minor}, "
+                    f"wallet for {describe(key)} shows {wallet.available_balance_minor}, "
                     f"but the ledger says the merchant is owed {owed.get(key, 0)}"
                 )
         for key, amount in owed.items():
             if key not in seen and amount != 0:
-                problems.append(f"ledger says merchant {key[0]} is owed {amount} {key[1]} but there is no wallet")
+                problems.append(f"ledger says {describe(key)} is owed {amount} but there is no wallet")
 
         assert not problems, "money invariants violated:\n  " + "\n  ".join(problems)
     finally:

@@ -110,7 +110,7 @@ export function PaymentsPage() {
                       <span className="text-secondary">Intent ID</span>
                       <span className="font-mono text-xs break-all">{intent.id}</span>
                       <span className="text-secondary">Mode</span>
-                      <span className="font-mono text-xs uppercase">{intent.is_live_mode}</span>
+                      <span className="font-mono text-xs uppercase">{intent.livemode ? "live" : "test"}</span>
                       {intent.failure_reason && (
                         <>
                           <span className="text-secondary">Failure reason</span>

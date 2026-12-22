@@ -6,7 +6,7 @@ attempts with retry state, and raw request/response logs for debugging.
 import enum
 import uuid
 
-from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, func, Text
+from sqlalchemy import Boolean, Column, String, Integer, DateTime, Enum, ForeignKey, func, Text
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
 from sqlalchemy.orm import relationship
 
@@ -44,6 +44,8 @@ class WebhookEvent(Base):
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False, index=True)
 
     event_type = Column(String(100), nullable=False, index=True)  # e.g. "payment_intent.succeeded"
+    # Test or live money. Set from the API key that created the row; the two never mix.
+    livemode = Column(Boolean, nullable=False)
     payload = Column(JSONB, nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

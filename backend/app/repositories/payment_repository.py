@@ -1,5 +1,9 @@
 """
 direct database queries for payment methods and payment intents.
+
+Every lookup is scoped to a merchant and a mode. `livemode` is a required keyword: True or
+False for anything an API key or dashboard asked for, None only for internal callers that
+act on a row they already identified by id (an admin deciding a fraud case).
 """
 
 import uuid
@@ -15,6 +19,10 @@ class PaymentRepository:
     def __init__(self, db: Session):
         self.db = db
 
+    def _intents(self, merchant_id: uuid.UUID, *, livemode: bool | None):
+        query = self.db.query(PaymentIntent).filter(PaymentIntent.merchant_id == merchant_id)
+        return query if livemode is None else query.filter(PaymentIntent.livemode == livemode)
+
     def create_payment_method(
         self,
         merchant_id: uuid.UUID,
@@ -23,6 +31,8 @@ class PaymentRepository:
         card_last4: str,
         exp_month: int,
         exp_year: int,
+        *,
+        livemode: bool,
     ) -> PaymentMethod:
         pm = PaymentMethod(
             merchant_id=merchant_id,
@@ -31,25 +41,25 @@ class PaymentRepository:
             card_last4=card_last4,
             card_exp_month=exp_month,
             card_exp_year=exp_year,
+            livemode=livemode,
         )
         self.db.add(pm)
         self.db.flush()
         self.db.refresh(pm)
         return pm
 
-    def get_payment_method(self, merchant_id: uuid.UUID, payment_method_id: uuid.UUID) -> PaymentMethod | None:
-        return (
-            self.db.query(PaymentMethod)
-            .filter(PaymentMethod.id == payment_method_id, PaymentMethod.merchant_id == merchant_id)
-            .first()
+    def get_payment_method(
+        self, merchant_id: uuid.UUID, payment_method_id: uuid.UUID, *, livemode: bool | None
+    ) -> PaymentMethod | None:
+        query = self.db.query(PaymentMethod).filter(
+            PaymentMethod.id == payment_method_id, PaymentMethod.merchant_id == merchant_id
         )
+        if livemode is not None:
+            query = query.filter(PaymentMethod.livemode == livemode)
+        return query.first()
 
-    def find_by_idempotency_key(self, merchant_id: uuid.UUID, idempotency_key: str) -> PaymentIntent | None:
-        return (
-            self.db.query(PaymentIntent)
-            .filter(PaymentIntent.merchant_id == merchant_id, PaymentIntent.idempotency_key == idempotency_key)
-            .first()
-        )
+    def find_by_idempotency_key(self, merchant_id: uuid.UUID, idempotency_key: str, *, livemode: bool) -> PaymentIntent | None:
+        return self._intents(merchant_id, livemode=livemode).filter(PaymentIntent.idempotency_key == idempotency_key).first()
 
     def create_payment_intent(
         self,
@@ -58,8 +68,9 @@ class PaymentRepository:
         currency: str,
         description: str | None,
         idempotency_key: str | None,
-        is_live_mode: str,
         customer_id: uuid.UUID | None = None,
+        *,
+        livemode: bool,
     ) -> PaymentIntent:
         intent = PaymentIntent(
             merchant_id=merchant_id,
@@ -68,7 +79,7 @@ class PaymentRepository:
             currency=currency,
             description=description,
             idempotency_key=idempotency_key,
-            is_live_mode=is_live_mode,
+            livemode=livemode,
             status=PaymentIntentStatus.REQUIRES_PAYMENT_METHOD,
         )
         self.db.add(intent)
@@ -76,22 +87,18 @@ class PaymentRepository:
         self.db.refresh(intent)
         return intent
 
-    def get_payment_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID) -> PaymentIntent | None:
-        return (
-            self.db.query(PaymentIntent)
-            .filter(PaymentIntent.id == intent_id, PaymentIntent.merchant_id == merchant_id)
-            .first()
-        )
+    def get_payment_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID, *, livemode: bool | None) -> PaymentIntent | None:
+        return self._intents(merchant_id, livemode=livemode).filter(PaymentIntent.id == intent_id).first()
 
-    def lock_payment_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID) -> PaymentIntent | None:
+    def lock_payment_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID, *, livemode: bool | None) -> PaymentIntent | None:
         """
         Reads the intent with a row lock held until the transaction ends, so whatever is
         decided from its status (a refund, a fraud decision, a result) can't be raced. Lock
         order is always fraud case, then intent, then wallet.
         """
         return (
-            self.db.query(PaymentIntent)
-            .filter(PaymentIntent.id == intent_id, PaymentIntent.merchant_id == merchant_id)
+            self._intents(merchant_id, livemode=livemode)
+            .filter(PaymentIntent.id == intent_id)
             .with_for_update()
             .populate_existing()
             .one_or_none()
@@ -127,19 +134,23 @@ class PaymentRepository:
         self.db.refresh(intent)
         return intent
 
-    def list_for_merchant(self, merchant_id: uuid.UUID, limit: int = 50) -> list[PaymentIntent]:
+    def list_for_merchant(self, merchant_id: uuid.UUID, *, livemode: bool, limit: int = 50) -> list[PaymentIntent]:
         return (
-            self.db.query(PaymentIntent)
-            .filter(PaymentIntent.merchant_id == merchant_id)
+            self._intents(merchant_id, livemode=livemode)
             .order_by(PaymentIntent.created_at.desc())
             .limit(limit)
             .all()
         )
 
-
-    def get_payment_intent_by_client_secret(self, intent_id: uuid.UUID, client_secret: str) -> PaymentIntent | None:
-            return (
-                self.db.query(PaymentIntent)
-                .filter(PaymentIntent.id == intent_id, PaymentIntent.client_secret == client_secret)
-                .first()
+    def get_payment_intent_by_client_secret(
+        self, intent_id: uuid.UUID, client_secret: str, *, livemode: bool
+    ) -> PaymentIntent | None:
+        return (
+            self.db.query(PaymentIntent)
+            .filter(
+                PaymentIntent.id == intent_id,
+                PaymentIntent.client_secret == client_secret,
+                PaymentIntent.livemode == livemode,
             )
+            .first()
+        )
