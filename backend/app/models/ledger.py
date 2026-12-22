@@ -6,7 +6,7 @@ model that tracks each merchant's running available balance derived from those e
 import enum
 import uuid
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, String, DateTime, Enum, ForeignKey, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, String, DateTime, Enum, ForeignKey, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -52,6 +52,8 @@ class LedgerEntry(Base):
 
     direction = Column(Enum(LedgerEntryDirection), nullable=False)
     amount_minor = Column(BigInteger, nullable=False)  # always positive; direction determines debit vs credit
+    # Test or live money. Set from the API key that created the row; the two never mix.
+    livemode = Column(Boolean, nullable=False)
     currency = Column(String(3), nullable=False)
 
     entry_type = Column(Enum(LedgerEntryType), nullable=False)
@@ -68,7 +70,8 @@ class WalletBalance(Base):
     """
     __tablename__ = "wallet_balances"
     __table_args__ = (
-        UniqueConstraint("merchant_id", "currency", name="uq_wallet_balances_merchant_currency"),
+        # Separate test and live wallets: test payments never add to money that gets paid out
+        UniqueConstraint("merchant_id", "currency", "livemode", name="uq_wallet_balances_merchant_currency_mode"),
         # available_balance_minor may go negative (a refund after a payout); settled never can
         CheckConstraint("total_settled_minor >= 0", name="ck_wallet_balances_total_settled_not_negative"),
     )
@@ -76,6 +79,8 @@ class WalletBalance(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False, index=True)
     currency = Column(String(3), nullable=False)
+    # Test or live money. Set from the API key that created the row; the two never mix.
+    livemode = Column(Boolean, nullable=False)
 
     # Funds recognized as owed to the merchant but not yet paid out (settled) to their bank account
     available_balance_minor = Column(BigInteger, nullable=False, default=0)
