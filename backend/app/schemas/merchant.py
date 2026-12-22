@@ -15,7 +15,7 @@ class MerchantCreateRequest(BaseModel):
     business_name: str = Field(min_length=1, max_length=255)
     business_email: EmailStr
     country: str = Field(default="KE", min_length=2, max_length=2)
-    default_currency: str = Field(default="KES", min_length=3, max_length=3)
+    default_currency: str = Field(default="KES", pattern=r"^[A-Za-z]{3}$")
 
 
 class MerchantResponse(BaseModel):

@@ -12,6 +12,7 @@ from app.core.unit_of_work import unit_of_work
 from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEntryType
 from app.repositories.settlement_repository import SettlementRepository
 from app.repositories.ledger_repository import LedgerRepository
+from app.repositories.pricing_repository import PricingRepository
 from app.services.webhook_service import WebhookService
 from app.services.notification_service import NotificationService, build_payout_paid
 from app.models.notification import NotificationType
@@ -124,7 +125,9 @@ class SettlementService:
 
                 merchant = self.merchant_repo.get_by_id(payout.merchant_id)
                 if merchant and merchant.business_email:
-                    subject, body = build_payout_paid(payout.amount_minor, payout.currency)
+                    subject, body = build_payout_paid(
+                        payout.amount_minor, payout.currency, PricingRepository(self.db).get_currency(payout.currency).decimal_places
+                    )
                     self.notification_service.send_notification(
                         merchant_id=payout.merchant_id,
                         notification_type=NotificationType.PAYOUT_PAID,

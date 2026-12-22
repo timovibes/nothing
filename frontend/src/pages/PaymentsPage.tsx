@@ -111,6 +111,22 @@ export function PaymentsPage() {
                       <span className="font-mono text-xs break-all">{intent.id}</span>
                       <span className="text-secondary">Mode</span>
                       <span className="font-mono text-xs uppercase">{intent.livemode ? "live" : "test"}</span>
+                      {intent.status === "succeeded" && intent.fee_minor !== null && (
+                        <>
+                          <span className="text-secondary">Fee</span>
+                          <span className="font-mono text-xs">{formatMoney(intent.fee_minor, intent.currency)}</span>
+                          <span className="text-secondary">Net</span>
+                          <span className="font-mono text-xs">
+                            {formatMoney(intent.amount_minor - intent.fee_minor, intent.currency)}
+                          </span>
+                        </>
+                      )}
+                      {intent.processor_reference && (
+                        <>
+                          <span className="text-secondary">Processor reference</span>
+                          <span className="font-mono text-xs break-all">{intent.processor_reference}</span>
+                        </>
+                      )}
                       {intent.failure_reason && (
                         <>
                           <span className="text-secondary">Failure reason</span>

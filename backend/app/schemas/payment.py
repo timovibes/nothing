@@ -38,14 +38,14 @@ class PaymentMethodResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-# One trillion minor units (KES 10 billion). Far above any real charge, far below bigint's limit,
-# so an absurd amount gets a 422 here instead of a database error. PR 1.5 adds per-currency limits.
+# One trillion minor units: a backstop so an absurd amount is a 422, not a database error.
+# The real limits are per currency (currencies.min_charge_minor / max_charge_minor).
 MAX_AMOUNT_MINOR = 1_000_000_000_000
 
 
 class PaymentIntentCreateRequest(BaseModel):
     amount_minor: int = Field(gt=0, le=MAX_AMOUNT_MINOR, description="Amount in smallest currency unit, e.g. cents")
-    currency: str = Field(min_length=3, max_length=3)
+    currency: str = Field(pattern=r"^[A-Za-z]{3}$", description="ISO 4217 code; see GET /api/v1/currencies")
     customer_id: uuid.UUID | None = None
     description: str | None = Field(default=None, max_length=500)
     idempotency_key: str | None = Field(default=None, max_length=255)
@@ -66,6 +66,10 @@ class PaymentIntentResponse(BaseModel):
     description: str | None
     failure_reason: str | None
     livemode: bool
+    fee_minor: int | None = Field(
+        default=None, description="The platform's fee, fixed when the payment is confirmed; collected only if it succeeds"
+    )
+    processor_reference: str | None = Field(default=None, description="The processor's id for the charge")
     client_secret: str | None   # <-- add this. Safe here: only the merchant's own sk_-authenticated
                                 # backend ever sees this response shape, never the browser directly.
     created_at: datetime

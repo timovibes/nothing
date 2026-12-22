@@ -1,7 +1,8 @@
 """
-the core double-entry logic — calculates the platform fee and writes a balanced set of
-ledger entries for a successful payment, with a built-in balance assertion so a broken
-transaction can never silently post.
+the core double-entry logic — writes a balanced set of ledger entries for a successful
+payment, with a built-in balance assertion so a broken transaction can never silently post.
+The fee comes from the merchant's pricing plan (pricing_service), fixed when the payment
+was confirmed.
 """
 
 import uuid
@@ -12,19 +13,11 @@ from app.core.unit_of_work import require_unit_of_work
 from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEntryType
 from app.repositories.ledger_repository import LedgerRepository
 
-# Stripe-style fee: 2.9% + a flat fee, in minor units (cents/lowest currency unit)
-FEE_PERCENTAGE = 0.029
-FEE_FIXED_MINOR = 3000  # KES 30.00 flat, expressed in minor units
-
 
 class LedgerService:
     def __init__(self, db: Session):
         self.db = db
         self.repo = LedgerRepository(db)
-
-    def calculate_fee(self, amount_minor: int) -> int:
-        percentage_fee = round(amount_minor * FEE_PERCENTAGE)
-        return percentage_fee + FEE_FIXED_MINOR
 
     def record_successful_payment(
         self,
@@ -32,17 +25,18 @@ class LedgerService:
         payment_intent_id: uuid.UUID,
         amount_minor: int,
         currency: str,
+        fee_minor: int,
         *,
         livemode: bool,
+        fee_description: str = "Platform fee",
     ) -> dict:
         """Posts inside the caller's unit of work, so the payment and its ledger entries commit together."""
         require_unit_of_work(self.db)
-        fee_minor = self.calculate_fee(amount_minor)
         net_to_merchant_minor = amount_minor - fee_minor
 
-        if net_to_merchant_minor < 0:
-            # Fee exceeds the payment amount — should never happen at realistic amounts, but guard anyway
-            raise ValueError(f"Calculated fee ({fee_minor}) exceeds payment amount ({amount_minor})")
+        if fee_minor < 0 or net_to_merchant_minor <= 0:
+            # Intent creation and confirmation refuse such amounts, so this is a bug, not a user error
+            raise ValueError(f"Fee ({fee_minor}) must be at least 0 and below the payment amount ({amount_minor})")
 
         transaction_group_id = uuid.uuid4()
 
@@ -74,19 +68,21 @@ class LedgerService:
             description="Merchant's net share after platform fee",
         )
 
-        # Leg 3: platform recognizes its fee as revenue (credit — income increases)
-        self.repo.add_entry(
-            transaction_group_id=transaction_group_id,
-            account_type=LedgerAccountType.PLATFORM_REVENUE,
-            direction=LedgerEntryDirection.CREDIT,
-            amount_minor=fee_minor,
-            currency=currency,
-            entry_type=LedgerEntryType.PAYMENT_SETTLEMENT,
-            merchant_id=merchant_id,
-            reference_id=payment_intent_id,
-            livemode=livemode,
-            description=f"Platform fee ({FEE_PERCENTAGE * 100:.1f}% + {FEE_FIXED_MINOR} minor units flat)",
-        )
+        # Leg 3: platform recognizes its fee as revenue (credit — income increases).
+        # A merchant on a zero-fee plan pays nothing, and ledger amounts are always positive.
+        if fee_minor > 0:
+            self.repo.add_entry(
+                transaction_group_id=transaction_group_id,
+                account_type=LedgerAccountType.PLATFORM_REVENUE,
+                direction=LedgerEntryDirection.CREDIT,
+                amount_minor=fee_minor,
+                currency=currency,
+                entry_type=LedgerEntryType.PAYMENT_SETTLEMENT,
+                merchant_id=merchant_id,
+                reference_id=payment_intent_id,
+                livemode=livemode,
+                description=fee_description,
+            )
 
         # Balance check — total debits must equal total credits before anything is committed
         total_debits = amount_minor

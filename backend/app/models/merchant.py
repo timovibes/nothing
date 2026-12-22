@@ -35,7 +35,7 @@ class Merchant(Base):
     business_name = Column(String(255), nullable=False)
     business_email = Column(String(255), nullable=False)
     country = Column(String(2), nullable=False, default="KE")  # ISO 3166-1 alpha-2
-    default_currency = Column(String(3), nullable=False, default="KES")
+    default_currency = Column(String(3), ForeignKey("currencies.code"), nullable=False, default="KES")
 
     kyc_status = Column(Enum(KycStatus), nullable=False, default=KycStatus.PENDING)
     kyc_rejection_reason = Column(String(500), nullable=True)

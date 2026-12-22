@@ -1,11 +1,28 @@
 /*formats minor-unit integers (e.g. 2439875) into proper currency display (e.g. KES 24,398.75) —
-used everywhere money appears in the UI. */
+used everywhere money appears in the UI. Each currency has its own number of decimal places
+(KES 2, UGX 0, KWD 3), the same ISO 4217 values the backend's currencies table uses. */
+
+const decimalPlacesCache = new Map<string, number>();
+
+export function decimalPlaces(currency: string): number {
+  let places = decimalPlacesCache.get(currency);
+  if (places === undefined) {
+    try {
+      places = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+    } catch {
+      places = 2; // not a code the browser knows
+    }
+    decimalPlacesCache.set(currency, places);
+  }
+  return places;
+}
 
 export function formatMoney(amountMinor: number, currency: string): string {
-  const major = amountMinor / 100;
+  const places = decimalPlaces(currency);
+  const major = amountMinor / 10 ** places;
   const formatted = major.toLocaleString("en-KE", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: places,
+    maximumFractionDigits: places,
   });
   return `${currency} ${formatted}`;
 }

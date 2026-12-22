@@ -8,6 +8,7 @@ import uuid
 
 from sqlalchemy.orm import Session
 
+from app.core.money import format_minor
 from app.core.unit_of_work import after_commit, unit_of_work
 from app.models.notification import NotificationType, NotificationStatus
 from app.repositories.notification_repository import NotificationRepository
@@ -55,9 +56,10 @@ class NotificationService:
 
 
 # --- Message builders — one function per notification type, kept separate from delivery logic ---
+# Amounts are shown with the currency's own decimal places: KES 1,500.00, UGX 1,500, KWD 1.500
 
-def build_payment_receipt(amount_minor: int, currency: str, description: str | None) -> tuple[str, str]:
-    amount_display = f"{amount_minor / 100:.2f}"
+def build_payment_receipt(amount_minor: int, currency: str, decimal_places: int, description: str | None) -> tuple[str, str]:
+    amount_display = format_minor(amount_minor, decimal_places)
     subject = f"Payment received: {currency} {amount_display}"
     body = (
         f"A payment of {currency} {amount_display} was successfully processed.\n"
@@ -67,8 +69,8 @@ def build_payment_receipt(amount_minor: int, currency: str, description: str | N
     return subject, body
 
 
-def build_payment_declined(amount_minor: int, currency: str, failure_reason: str | None) -> tuple[str, str]:
-    amount_display = f"{amount_minor / 100:.2f}"
+def build_payment_declined(amount_minor: int, currency: str, decimal_places: int, failure_reason: str | None) -> tuple[str, str]:
+    amount_display = format_minor(amount_minor, decimal_places)
     subject = f"Payment declined: {currency} {amount_display}"
     body = (
         f"A payment attempt of {currency} {amount_display} was declined.\n"
@@ -78,8 +80,8 @@ def build_payment_declined(amount_minor: int, currency: str, failure_reason: str
     return subject, body
 
 
-def build_refund_confirmation(amount_minor: int, currency: str) -> tuple[str, str]:
-    amount_display = f"{amount_minor / 100:.2f}"
+def build_refund_confirmation(amount_minor: int, currency: str, decimal_places: int) -> tuple[str, str]:
+    amount_display = format_minor(amount_minor, decimal_places)
     subject = f"Refund processed: {currency} {amount_display}"
     body = (
         f"A refund of {currency} {amount_display} has been processed.\n\n"
@@ -88,8 +90,8 @@ def build_refund_confirmation(amount_minor: int, currency: str) -> tuple[str, st
     return subject, body
 
 
-def build_payout_paid(amount_minor: int, currency: str) -> tuple[str, str]:
-    amount_display = f"{amount_minor / 100:.2f}"
+def build_payout_paid(amount_minor: int, currency: str, decimal_places: int) -> tuple[str, str]:
+    amount_display = format_minor(amount_minor, decimal_places)
     subject = f"Payout sent: {currency} {amount_display}"
     body = (
         f"Your payout of {currency} {amount_display} has been sent to your settlement bank account.\n\n"
