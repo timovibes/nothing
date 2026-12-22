@@ -110,6 +110,8 @@ class PaymentRepository:
         status: PaymentIntentStatus,
         payment_method_id: uuid.UUID | None = None,
         failure_reason: str | None = None,
+        fee_minor: int | None = None,
+        processor_reference: str | None = None,
     ) -> PaymentIntent:
         """
         Moves the intent to a new status if the state machine allows it, and only if the row
@@ -122,6 +124,10 @@ class PaymentRepository:
         values = {"status": status, "failure_reason": failure_reason}
         if payment_method_id is not None:
             values["payment_method_id"] = payment_method_id
+        if fee_minor is not None:
+            values["fee_minor"] = fee_minor
+        if processor_reference is not None:
+            values["processor_reference"] = processor_reference
         result = self.db.execute(
             update(PaymentIntent)
             .where(PaymentIntent.id == intent.id, PaymentIntent.status == read_status)

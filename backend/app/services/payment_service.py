@@ -22,6 +22,8 @@ from app.services.webhook_service import WebhookService
 from app.services.notification_service import NotificationService, build_payment_receipt, build_payment_declined
 from app.models.notification import NotificationType
 from app.services.fraud_service import FraudService
+from app.core.money import format_minor
+from app.services.pricing_service import PricingService
 from datetime import datetime, timedelta, timezone
 
 
@@ -56,6 +58,7 @@ class PaymentService:
         self.webhook_service = WebhookService(db)
         self.notification_service = NotificationService(db)
         self.fraud_service = FraudService(db)
+        self.pricing = PricingService(db)
 
     def tokenize_card(self, merchant_id: uuid.UUID, payload: TokenizeCardRequest, *, livemode: bool):
         result = self.processor.tokenize_card(
@@ -81,12 +84,15 @@ class PaymentService:
             if existing is not None:
                 return existing
 
+        # Unsupported currency, outside the currency's limits, or too small to cover the fee: 422
+        currency = self.pricing.check_charge(merchant_id, payload.currency, payload.amount_minor)
+
         try:
             with unit_of_work(self.db):
                 return self.repo.create_payment_intent(
                     merchant_id=merchant_id,
                     amount_minor=payload.amount_minor,
-                    currency=payload.currency.upper(),
+                    currency=currency.code,
                     description=payload.description,
                     idempotency_key=payload.idempotency_key,
                     livemode=livemode,
@@ -178,8 +184,19 @@ class PaymentService:
                 self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason=block_reason)
                 return None
 
+            # The fee is fixed now, before the card is charged, so a pricing change while the
+            # processor works can't leave a charged payment that the ledger can't post
+            fee = self.pricing.fee_for(merchant_id, intent.currency, intent.amount_minor)
+            if fee.amount_minor >= intent.amount_minor:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Amount is too small: the fee ({fee.amount_minor} in minor units) would be the whole payment",
+                )
+
             # Claim the intent before anything else is written: the loser of a race stops here
-            self.repo.transition(intent, PaymentIntentStatus.PROCESSING, payment_method_id=payment_method.id)
+            self.repo.transition(
+                intent, PaymentIntentStatus.PROCESSING, payment_method_id=payment_method.id, fee_minor=fee.amount_minor
+            )
 
             # --- Risk scoring: soft gate, may route to manual review instead of processing ---
             velocity_exceeded = self.fraud_service.check_velocity(payment_method.token)
@@ -242,20 +259,27 @@ class PaymentService:
 
         merchant_email = intent.merchant.business_email if intent.merchant else None
 
+        reference = result.processor_reference
         if result.outcome == AuthorizationOutcome.APPROVED:
-            intent = self.repo.transition(intent, PaymentIntentStatus.SUCCEEDED)
+            intent = self.repo.transition(intent, PaymentIntentStatus.SUCCEEDED, processor_reference=reference)
+            # Intents claimed before fees were stored on them get the merchant's current fee
+            fee_minor = intent.fee_minor
+            if fee_minor is None:
+                fee_minor = self.pricing.fee_for(merchant_id, intent.currency, intent.amount_minor).amount_minor
             self.ledger_service.record_successful_payment(
                 merchant_id=merchant_id,
                 payment_intent_id=intent.id,
                 amount_minor=intent.amount_minor,
                 currency=intent.currency,
+                fee_minor=fee_minor,
                 livemode=intent.livemode,
+                fee_description=f"Platform fee of {intent.currency} {format_minor(fee_minor, self._decimal_places(intent.currency))}",
             )
             self.webhook_service.emit_event(merchant_id, "payment_intent.succeeded", event_payload, livemode=intent.livemode)
 
             recipient = intent.customer.email if intent.customer_id and intent.customer and intent.customer.email else merchant_email
             if recipient:
-                subject, body = build_payment_receipt(intent.amount_minor, intent.currency, intent.description)
+                subject, body = build_payment_receipt(intent.amount_minor, intent.currency, self._decimal_places(intent.currency), intent.description)
                 self.notification_service.send_notification(
                     merchant_id=merchant_id,
                     notification_type=NotificationType.PAYMENT_RECEIPT,
@@ -265,13 +289,17 @@ class PaymentService:
                     customer_id=intent.customer_id,
                 )
         elif result.outcome == AuthorizationOutcome.DECLINED:
-            intent = self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason=result.failure_reason)
+            intent = self.repo.transition(
+                intent, PaymentIntentStatus.DECLINED, failure_reason=result.failure_reason, processor_reference=reference
+            )
             event_payload["failure_reason"] = result.failure_reason
             self.webhook_service.emit_event(merchant_id, "payment_intent.declined", event_payload, livemode=intent.livemode)
 
             recipient = intent.customer.email if intent.customer_id and intent.customer and intent.customer.email else merchant_email
             if recipient:
-                subject, body = build_payment_declined(intent.amount_minor, intent.currency, result.failure_reason)
+                subject, body = build_payment_declined(
+                    intent.amount_minor, intent.currency, self._decimal_places(intent.currency), result.failure_reason
+                )
                 self.notification_service.send_notification(
                     merchant_id=merchant_id,
                     notification_type=NotificationType.PAYMENT_DECLINED,
@@ -281,7 +309,9 @@ class PaymentService:
                     customer_id=intent.customer_id,
                 )
         else:  # TIMEOUT: stays processing until the outcome is known (Phase 2 adds the recovery job)
-            intent = self.repo.transition(intent, PaymentIntentStatus.PROCESSING, failure_reason=result.failure_reason)
+            intent = self.repo.transition(
+                intent, PaymentIntentStatus.PROCESSING, failure_reason=result.failure_reason, processor_reference=reference
+            )
 
         return intent
 
@@ -313,6 +343,9 @@ class PaymentService:
             else:
                 self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason="manual_review_rejected")
         return case
+
+    def _decimal_places(self, currency: str) -> int:
+        return self.pricing.repo.get_currency(currency).decimal_places
 
     @staticmethod
     def _pending_case(case):

@@ -15,6 +15,7 @@ from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEnt
 from app.repositories.payment_repository import PaymentRepository
 from app.repositories.refund_repository import RefundRepository
 from app.repositories.ledger_repository import LedgerRepository
+from app.repositories.pricing_repository import PricingRepository
 from app.schemas.refund import RefundCreateRequest
 from app.services.webhook_service import WebhookService
 from app.services.notification_service import NotificationService, build_refund_confirmation
@@ -126,7 +127,9 @@ class RefundService:
 
         recipient = intent.customer.email if intent.customer_id and intent.customer and intent.customer.email else intent.merchant.business_email
         if recipient:
-            subject, body = build_refund_confirmation(refund_amount, intent.currency)
+            subject, body = build_refund_confirmation(
+                refund_amount, intent.currency, PricingRepository(self.db).get_currency(intent.currency).decimal_places
+            )
             self.notification_service.send_notification(
                 merchant_id=merchant_id,
                 notification_type=NotificationType.REFUND_CONFIRMATION,

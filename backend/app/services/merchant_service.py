@@ -13,6 +13,7 @@ from app.models.identity import User
 from app.models.merchant import ApiKeyType, KycStatus
 from app.repositories.identity_repository import IdentityRepository
 from app.repositories.merchant_repository import MerchantRepository
+from app.services.pricing_service import PricingService
 from app.schemas.merchant import MerchantCreateRequest, SettlementDetailsRequest, ApiKeyCreatedResponse
 from app.models.merchant import ApiKeyType, KycStatus
 
@@ -26,11 +27,12 @@ class MerchantService:
         if user.merchant_id is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This user already owns a merchant account")
 
+        currency = PricingService(self.db).enabled_currency(payload.default_currency)
         merchant = self.repo.create(
             business_name=payload.business_name,
             business_email=payload.business_email,
             country=payload.country,
-            default_currency=payload.default_currency,
+            default_currency=currency.code,
         )
 
         # Link the creating user to their new merchant
