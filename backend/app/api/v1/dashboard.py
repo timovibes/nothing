@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.schemas.pricing import PricingPlanResponse
+from app.services.pricing_service import PricingService
 from app.core.unit_of_work import unit_of_work
 from app.api.deps import get_current_user
 from app.models.identity import User
@@ -101,6 +103,13 @@ def list_refunds(
     merchant_id = _require_merchant_id(current_user)
     service = RefundService(db)
     return service.list_refunds_for_merchant(merchant_id, livemode=livemode)
+
+
+@router.get("/pricing", response_model=list[PricingPlanResponse])
+def get_pricing(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The fee the merchant pays in each currency. The same in test and live mode."""
+    merchant_id = _require_merchant_id(current_user)
+    return PricingService(db).plans_for_merchant(merchant_id)
 
 
 @router.get("/customers", response_model=list[CustomerResponse])

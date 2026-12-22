@@ -27,6 +27,8 @@ from app.schemas.admin import (
     ReportSummaryResponse,
 )
 from app.schemas.merchant import MerchantResponse
+from app.schemas.pricing import PricingPlanResponse, PricingPlanSetRequest
+from app.services.pricing_service import PricingService
 from app.schemas.api_status import AdminApiStatusResponse, UsageRange
 from app.services.api_status_service import ApiStatusService
 from app.models.merchant import KycStatus
@@ -139,3 +141,30 @@ def list_merchants(
 ):
     repo = MerchantRepository(db)
     return repo.list_by_kyc_status(kyc_status)
+
+# --- Merchant pricing ---
+@router.get("/merchants/{merchant_id}/pricing", response_model=list[PricingPlanResponse])
+def get_merchant_pricing(merchant_id: uuid.UUID, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    service = PricingService(db)
+    service.require_merchant(merchant_id)
+    return service.plans_for_merchant(merchant_id)
+
+
+@router.put("/merchants/{merchant_id}/pricing/{currency}", response_model=list[PricingPlanResponse])
+def set_merchant_pricing(
+    merchant_id: uuid.UUID,
+    currency: str,
+    payload: PricingPlanSetRequest,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Gives the merchant its own fee in this currency, replacing the platform default for it."""
+    return PricingService(db).set_merchant_plan(merchant_id, currency, payload.percentage_bps, payload.fixed_fee_minor)
+
+
+@router.delete("/merchants/{merchant_id}/pricing/{currency}", response_model=list[PricingPlanResponse])
+def reset_merchant_pricing(
+    merchant_id: uuid.UUID, currency: str, admin: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    """Puts the merchant back on the platform default fee in this currency."""
+    return PricingService(db).reset_merchant_plan(merchant_id, currency)

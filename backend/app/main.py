@@ -8,7 +8,7 @@ from app.core.redis import redis_client
 from app.core.config import settings
 from app.core.audit_middleware import AuditMiddleware
 from app.services.payment_state import PaymentIntentStateError
-from app.api.v1 import auth, merchants, payments, wallet, settlements, refunds, customers, webhooks, notifications, fraud, audit, admin, dashboard, checkout
+from app.api.v1 import auth, currencies, merchants, payments, wallet, settlements, refunds, customers, webhooks, notifications, fraud, audit, admin, dashboard, checkout
 
 # Import models so SQLAlchemy/Alembic register them against Base.metadata
 from app.models import identity, merchant, customer, payment, ledger, settlement, refund, webhook, notification, fraud as fraud_model, audit as audit_model, admin as admin_model  # noqa: F401
@@ -46,6 +46,7 @@ app.include_router(audit.router)
 app.include_router(admin.router)
 app.include_router(dashboard.router)
 app.include_router(checkout.router)
+app.include_router(currencies.router)
 
 
 @app.get("/healthz")
