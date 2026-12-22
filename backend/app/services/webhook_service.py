@@ -43,10 +43,10 @@ class WebhookService:
     def list_endpoints(self, merchant_id: uuid.UUID):
         return self.repo.list_endpoints_for_merchant(merchant_id)
 
-    def list_deliveries(self, merchant_id: uuid.UUID):
-        return self.repo.list_deliveries_for_merchant(merchant_id)
+    def list_deliveries(self, merchant_id: uuid.UUID, *, livemode: bool):
+        return self.repo.list_deliveries_for_merchant(merchant_id, livemode=livemode)
 
-    def emit_event(self, merchant_id: uuid.UUID, event_type: str, payload: dict) -> uuid.UUID:
+    def emit_event(self, merchant_id: uuid.UUID, event_type: str, payload: dict, *, livemode: bool) -> uuid.UUID:
         """
         Called from other services (payments, refunds, settlements) the moment something
         webhook-worthy happens. Creates the event record and one pending delivery per
@@ -57,7 +57,7 @@ class WebhookService:
         it announces is.
         """
         require_unit_of_work(self.db)
-        event = self.repo.create_event(merchant_id, event_type, payload)
+        event = self.repo.create_event(merchant_id, event_type, payload, livemode=livemode)
 
         endpoints = self.repo.list_active_endpoints_for_event(merchant_id, event_type)
         delivery_ids = []
@@ -86,6 +86,7 @@ class WebhookService:
         body_dict = {
             "id": str(event.id),
             "type": event.event_type,
+            "livemode": event.livemode,
             "created_at": event.created_at.isoformat(),
             "data": event.payload,
         }

@@ -31,6 +31,8 @@ class RefundRepository:
         currency: str,
         reason: str | None,
         ledger_transaction_group_id: uuid.UUID,
+        *,
+        livemode: bool,
     ) -> Refund:
         refund = Refund(
             payment_intent_id=payment_intent_id,
@@ -40,6 +42,7 @@ class RefundRepository:
             status=RefundStatus.SUCCEEDED,
             reason=reason,
             ledger_transaction_group_id=ledger_transaction_group_id,
+            livemode=livemode,
         )
         self.db.add(refund)
         return refund
@@ -53,10 +56,10 @@ class RefundRepository:
         )
    
 
-    def list_for_merchant(self, merchant_id: uuid.UUID, limit: int = 100) -> list[Refund]:
+    def list_for_merchant(self, merchant_id: uuid.UUID, *, livemode: bool, limit: int = 100) -> list[Refund]:
         return (
             self.db.query(Refund)
-            .filter(Refund.merchant_id == merchant_id)
+            .filter(Refund.merchant_id == merchant_id, Refund.livemode == livemode)
             .order_by(Refund.created_at.desc())
             .limit(limit)
             .all()

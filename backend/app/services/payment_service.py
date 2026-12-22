@@ -25,7 +25,7 @@ from app.services.fraud_service import FraudService
 from datetime import datetime, timedelta, timezone
 
 
-IDEMPOTENCY_CONSTRAINT = "uq_payment_intents_merchant_idempotency_key"
+IDEMPOTENCY_CONSTRAINT = "uq_payment_intents_merchant_mode_idempotency_key"
 
 
 def _violated_constraint(error: IntegrityError) -> str | None:
@@ -57,7 +57,7 @@ class PaymentService:
         self.notification_service = NotificationService(db)
         self.fraud_service = FraudService(db)
 
-    def tokenize_card(self, merchant_id: uuid.UUID, payload: TokenizeCardRequest):
+    def tokenize_card(self, merchant_id: uuid.UUID, payload: TokenizeCardRequest, *, livemode: bool):
         result = self.processor.tokenize_card(
             card_number=payload.card_number,
             exp_month=payload.exp_month,
@@ -72,11 +72,12 @@ class PaymentService:
                 card_last4=result.card_last4,
                 exp_month=payload.exp_month,
                 exp_year=payload.exp_year,
+                livemode=livemode,
             )
 
-    def create_intent(self, merchant_id: uuid.UUID, is_live_mode: bool, payload: PaymentIntentCreateRequest):
+    def create_intent(self, merchant_id: uuid.UUID, payload: PaymentIntentCreateRequest, *, livemode: bool):
         if payload.idempotency_key:
-            existing = self.repo.find_by_idempotency_key(merchant_id, payload.idempotency_key)
+            existing = self.repo.find_by_idempotency_key(merchant_id, payload.idempotency_key, livemode=livemode)
             if existing is not None:
                 return existing
 
@@ -88,7 +89,7 @@ class PaymentService:
                     currency=payload.currency.upper(),
                     description=payload.description,
                     idempotency_key=payload.idempotency_key,
-                    is_live_mode="live" if is_live_mode else "test",
+                    livemode=livemode,
                     customer_id=payload.customer_id,
                 )
         except IntegrityError as error:
@@ -96,19 +97,19 @@ class PaymentService:
             # The winner has committed by now (the insert waited for it), so return its intent.
             if _violated_constraint(error) != IDEMPOTENCY_CONSTRAINT:
                 raise
-            existing = self.repo.find_by_idempotency_key(merchant_id, payload.idempotency_key)
+            existing = self.repo.find_by_idempotency_key(merchant_id, payload.idempotency_key, livemode=livemode)
             if existing is None:
                 raise
             return existing
 
-    def get_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID):
-        intent = self.repo.get_payment_intent(merchant_id, intent_id)
+    def get_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID, *, livemode: bool | None):
+        intent = self.repo.get_payment_intent(merchant_id, intent_id, livemode=livemode)
         if intent is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
         return intent
 
-    def list_intents(self, merchant_id: uuid.UUID):
-        return self.repo.list_for_merchant(merchant_id)
+    def list_intents(self, merchant_id: uuid.UUID, *, livemode: bool):
+        return self.repo.list_for_merchant(merchant_id, livemode=livemode)
 
     def confirm_intent(
         self,
@@ -118,6 +119,8 @@ class PaymentService:
         device_fingerprint: str | None = None,
         billing_country: str | None = None,
         ip_address: str | None = None,
+        *,
+        livemode: bool,
     ):
         """
         Three steps, so the processor is called exactly once per intent and never while a
@@ -132,14 +135,14 @@ class PaymentService:
         returns the same processor result, so it can never charge twice.
         """
         charge = self._claim_for_confirmation(
-            merchant_id, intent_id, payment_method_id, device_fingerprint, billing_country, ip_address
+            merchant_id, intent_id, payment_method_id, device_fingerprint, billing_country, ip_address, livemode
         )
         if charge is None:  # declined by a blacklist, or held for manual review
-            return self.get_intent(merchant_id, intent_id)
+            return self.get_intent(merchant_id, intent_id, livemode=livemode)
 
         result = self._authorize(charge)
         with unit_of_work(self.db):
-            intent = self._lock_intent(merchant_id, intent_id)
+            intent = self._lock_intent(merchant_id, intent_id, livemode=livemode)
             return self._record_authorization(intent, result)
 
     def _claim_for_confirmation(
@@ -150,9 +153,10 @@ class PaymentService:
         device_fingerprint: str | None,
         billing_country: str | None,
         ip_address: str | None,
+        livemode: bool,
     ) -> "_Charge | None":
         with unit_of_work(self.db):
-            intent = self.get_intent(merchant_id, intent_id)
+            intent = self.get_intent(merchant_id, intent_id, livemode=livemode)
 
             if intent.status != PaymentIntentStatus.REQUIRES_PAYMENT_METHOD:
                 raise HTTPException(
@@ -160,7 +164,8 @@ class PaymentService:
                     detail=f"Cannot confirm a payment intent in status '{intent.status.value}'",
                 )
 
-            payment_method = self.repo.get_payment_method(merchant_id, payment_method_id)
+            # Same mode as the intent: a test card can never pay a live intent
+            payment_method = self.repo.get_payment_method(merchant_id, payment_method_id, livemode=livemode)
             if payment_method is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment method not found")
 
@@ -216,8 +221,8 @@ class PaymentService:
             idempotency_key=f"{charge.intent_id}:1",
         )
 
-    def _lock_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID):
-        intent = self.repo.lock_payment_intent(merchant_id, intent_id)
+    def _lock_intent(self, merchant_id: uuid.UUID, intent_id: uuid.UUID, *, livemode: bool | None):
+        intent = self.repo.lock_payment_intent(merchant_id, intent_id, livemode=livemode)
         if intent is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
         return intent
@@ -244,8 +249,9 @@ class PaymentService:
                 payment_intent_id=intent.id,
                 amount_minor=intent.amount_minor,
                 currency=intent.currency,
+                livemode=intent.livemode,
             )
-            self.webhook_service.emit_event(merchant_id, "payment_intent.succeeded", event_payload)
+            self.webhook_service.emit_event(merchant_id, "payment_intent.succeeded", event_payload, livemode=intent.livemode)
 
             recipient = intent.customer.email if intent.customer_id and intent.customer and intent.customer.email else merchant_email
             if recipient:
@@ -261,7 +267,7 @@ class PaymentService:
         elif result.outcome == AuthorizationOutcome.DECLINED:
             intent = self.repo.transition(intent, PaymentIntentStatus.DECLINED, failure_reason=result.failure_reason)
             event_payload["failure_reason"] = result.failure_reason
-            self.webhook_service.emit_event(merchant_id, "payment_intent.declined", event_payload)
+            self.webhook_service.emit_event(merchant_id, "payment_intent.declined", event_payload, livemode=intent.livemode)
 
             recipient = intent.customer.email if intent.customer_id and intent.customer and intent.customer.email else merchant_email
             if recipient:
@@ -291,15 +297,16 @@ class PaymentService:
             merchant_id, intent_id = case.merchant_id, case.payment_intent_id
             charge = None
             if approved:
-                intent = self.get_intent(merchant_id, intent_id)
-                payment_method = self.repo.get_payment_method(merchant_id, intent.payment_method_id)
+                # The case identifies the intent; it is decided in whichever mode it was created
+                intent = self.get_intent(merchant_id, intent_id, livemode=None)
+                payment_method = self.repo.get_payment_method(merchant_id, intent.payment_method_id, livemode=intent.livemode)
                 charge = _Charge.of(intent, payment_method)
 
         result = self._authorize(charge) if approved else None
 
         with unit_of_work(self.db):
             case = self._pending_case(self.fraud_service.lock_fraud_case(case_id))
-            intent = self._lock_intent(merchant_id, intent_id)
+            intent = self._lock_intent(merchant_id, intent_id, livemode=None)
             self.fraud_service.record_decision(case, approved, reviewed_by)
             if approved:
                 self._record_authorization(intent, result)
@@ -318,14 +325,14 @@ class PaymentService:
             )
         return case
 
-    def get_intent_for_checkout(self, intent_id: uuid.UUID, client_secret: str, merchant_id: uuid.UUID):
+    def get_intent_for_checkout(self, intent_id: uuid.UUID, client_secret: str, merchant_id: uuid.UUID, *, livemode: bool):
         """
         The Checkout-page-safe lookup: requires the exact client_secret for this intent
         AND that it belongs to the merchant whose pk_ key authenticated the request.
         Returns a generic 404 either way (never reveal whether the intent exists but the
         secret was wrong, vs. it not existing at all).
         """
-        intent = self.repo.get_payment_intent_by_client_secret(intent_id, client_secret)
+        intent = self.repo.get_payment_intent_by_client_secret(intent_id, client_secret, livemode=livemode)
         if intent is None or intent.merchant_id != merchant_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
         return intent

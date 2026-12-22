@@ -31,13 +31,13 @@ class SettlementService:
 
     def sweep_all_merchant_balances(self) -> list[dict]:
         """
-        Pulls every merchant's full available_balance_minor into a new Payout,
+        Pulls every KYC-approved merchant's live available_balance_minor into a new Payout,
         zeroes their available balance, and posts the matching ledger entries:
         platform_cash decreases (credit), merchant_payable decreases (debit) —
         because the platform's obligation to the merchant is now in transit to their bank.
         """
         results = []
-        wallet_ids = [wallet.id for wallet in self.repo.get_all_wallets_with_positive_balance()]
+        wallet_ids = [wallet.id for wallet in self.repo.get_wallets_due_for_payout()]
 
         for wallet_id in wallet_ids:
             # Each merchant's sweep is its own transaction: one failing never undoes another's
@@ -61,6 +61,7 @@ class SettlementService:
                     currency=wallet.currency,
                     entry_type=LedgerEntryType.PAYOUT,
                     merchant_id=wallet.merchant_id,
+                    livemode=wallet.livemode,
                     description="Funds swept for payout to merchant bank account",
                 )
 
@@ -73,6 +74,7 @@ class SettlementService:
                     currency=wallet.currency,
                     entry_type=LedgerEntryType.PAYOUT,
                     merchant_id=wallet.merchant_id,
+                    livemode=wallet.livemode,
                     description="Merchant payable cleared, funds now in transit",
                 )
 
@@ -82,10 +84,13 @@ class SettlementService:
                     currency=wallet.currency,
                     expected_arrival_at=expected_arrival,
                     ledger_transaction_group_id=transaction_group_id,
+                    livemode=wallet.livemode,
                 )
 
                 # Zero out the available balance now that it's been swept into a payout
-                self.ledger_repo.debit_wallet_for_settlement(wallet.merchant_id, wallet.currency, amount_to_sweep)
+                self.ledger_repo.debit_wallet_for_settlement(
+                    wallet.merchant_id, wallet.currency, amount_to_sweep, livemode=wallet.livemode
+                )
 
             results.append({
                 "merchant_id": wallet.merchant_id,
@@ -114,6 +119,7 @@ class SettlementService:
                         "amount_minor": payout.amount_minor,
                         "currency": payout.currency,
                     },
+                    livemode=payout.livemode,
                 )
 
                 merchant = self.merchant_repo.get_by_id(payout.merchant_id)
@@ -130,5 +136,5 @@ class SettlementService:
 
         return paid_ids
 
-    def list_payouts_for_merchant(self, merchant_id: uuid.UUID):
-        return self.repo.list_for_merchant(merchant_id)
+    def list_payouts_for_merchant(self, merchant_id: uuid.UUID, *, livemode: bool):
+        return self.repo.list_for_merchant(merchant_id, livemode=livemode)

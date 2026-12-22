@@ -30,18 +30,19 @@ class RefundService:
         self.webhook_service = WebhookService(db)
         self.notification_service = NotificationService(db)
     
-    def create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest):
+    def create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest, *, livemode: bool):
         """
         One unit of work: the ledger reversal, the refund row, the wallet debit and the webhook
         event commit together. The confirmation email goes out only after that.
         """
         with unit_of_work(self.db):
-            return self._create_refund(merchant_id, payment_intent_id, payload)
+            return self._create_refund(merchant_id, payment_intent_id, payload, livemode)
 
-    def _create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest):
+    def _create_refund(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, payload: RefundCreateRequest, livemode: bool):
         # Locking the intent makes a second refund wait here until this one commits, so it
         # sees this refund in the total below instead of both passing the same check.
-        intent = self.payment_repo.lock_payment_intent(merchant_id, payment_intent_id)
+        # Scoped to the key's mode: a test key gets a 404 for a live payment, never a refund
+        intent = self.payment_repo.lock_payment_intent(merchant_id, payment_intent_id, livemode=livemode)
         if intent is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
 
@@ -77,6 +78,7 @@ class RefundService:
             entry_type=LedgerEntryType.REFUND,
             merchant_id=merchant_id,
             reference_id=payment_intent_id,
+            livemode=livemode,
             description="Funds returned to customer via refund",
         )
 
@@ -92,6 +94,7 @@ class RefundService:
             entry_type=LedgerEntryType.REFUND,
             merchant_id=merchant_id,
             reference_id=payment_intent_id,
+            livemode=livemode,
             description="Merchant payable reduced by full refund amount; platform fee not reversed",
         )
 
@@ -102,10 +105,11 @@ class RefundService:
             currency=intent.currency,
             reason=payload.reason,
             ledger_transaction_group_id=transaction_group_id,
+            livemode=livemode,
         )
 
         # This can legitimately go negative — that's intentional, see comment above
-        self.ledger_repo.debit_wallet_for_refund(merchant_id, intent.currency, refund_amount)
+        self.ledger_repo.debit_wallet_for_refund(merchant_id, intent.currency, refund_amount, livemode=livemode)
         self.db.flush()  # assigns refund.id for the webhook payload
 
         self.webhook_service.emit_event(
@@ -117,6 +121,7 @@ class RefundService:
                 "amount_minor": refund_amount,
                 "currency": intent.currency,
             },
+            livemode=livemode,
         )
 
         recipient = intent.customer.email if intent.customer_id and intent.customer and intent.customer.email else intent.merchant.business_email
@@ -133,11 +138,11 @@ class RefundService:
 
         return refund
 
-    def list_refunds_for_intent(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID):
-        intent = self.payment_repo.get_payment_intent(merchant_id, payment_intent_id)
+    def list_refunds_for_intent(self, merchant_id: uuid.UUID, payment_intent_id: uuid.UUID, *, livemode: bool):
+        intent = self.payment_repo.get_payment_intent(merchant_id, payment_intent_id, livemode=livemode)
         if intent is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment intent not found")
         return self.refund_repo.list_for_intent(payment_intent_id)
     
-    def list_refunds_for_merchant(self, merchant_id: uuid.UUID):
-        return self.refund_repo.list_for_merchant(merchant_id)
+    def list_refunds_for_merchant(self, merchant_id: uuid.UUID, *, livemode: bool):
+        return self.refund_repo.list_for_merchant(merchant_id, livemode=livemode)
