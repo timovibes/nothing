@@ -63,6 +63,7 @@ class PaymentIntent(Base):
         # racing past the lookup still can't both insert. NULL keys are not compared.
         UniqueConstraint("merchant_id", "livemode", "idempotency_key", name="uq_payment_intents_merchant_mode_idempotency_key"),
         CheckConstraint("amount_minor > 0", name="ck_payment_intents_amount_positive"),
+        CheckConstraint("fee_minor >= 0 AND fee_minor < amount_minor", name="ck_payment_intents_fee_below_amount"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -72,7 +73,13 @@ class PaymentIntent(Base):
 
     # Stored in the smallest currency unit (cents) to avoid float rounding errors — 150000 = KES 1,500.00
     amount_minor = Column(BigInteger, nullable=False)
-    currency = Column(String(3), nullable=False)
+    currency = Column(String(3), ForeignKey("currencies.code"), nullable=False)
+    # The platform's fee, fixed from the merchant's pricing plan when the payment is confirmed
+    # (before the card is charged) and collected only if it succeeds. Always below the amount.
+    fee_minor = Column(BigInteger, nullable=True)
+    # The processor's own id for the charge, kept for every outcome so a payment can be traced
+    # and reconciled with the processor
+    processor_reference = Column(String(64), nullable=True)
 
     status = Column(Enum(PaymentIntentStatus), nullable=False, default=PaymentIntentStatus.REQUIRES_PAYMENT_METHOD)
 

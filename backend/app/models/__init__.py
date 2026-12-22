@@ -10,6 +10,7 @@ A new model module must be added here.
 from app.models import (  # noqa: F401
     admin,
     audit,
+    currency,
     customer,
     fraud,
     identity,
