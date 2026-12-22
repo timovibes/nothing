@@ -34,6 +34,8 @@ export interface PaymentIntent {
   description: string | null;
   failure_reason: string | null;
   livemode: boolean;
+  fee_minor: number | null;
+  processor_reference: string | null;
   created_at: string;
   updated_at: string;
 }
