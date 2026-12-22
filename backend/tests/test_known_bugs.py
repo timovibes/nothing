@@ -1,8 +1,7 @@
 """
-One test per money bug found in the review. Each is marked known_bug: expected to fail
-today with an AssertionError. When the planned fix lands, the test passes, strict xfail
-turns that into a failure, and the fix's PR deletes the marker. The suite is the
-scorecard for Phase 1.
+One test per money bug found in the review. Each started out marked known_bug (expected to
+fail with an AssertionError); the PR that fixed it deleted the marker. All eight are fixed
+now, and they stay here as regression tests.
 
 The concurrency tests hold the race window open with slow_down() so they reproduce on
 every run, not just occasionally.
@@ -23,7 +22,6 @@ from tests.support import (
     assert_money_invariants,
     confirm,
     create_intent,
-    known_bug,
     new_client,
     pay,
     refund,
@@ -33,22 +31,18 @@ from tests.support import (
 )
 
 
-@known_bug("PR 1.5", "an amount smaller than the fee is accepted, then the confirm fails with a server error")
 def test_payment_too_small_for_the_fee_is_rejected_cleanly(merchant):
-    # Fee is 2.9% + 3,000 flat, so anything under ~3,091 minor units costs more than it brings in.
-    # Since PR 1.1 the failed confirm rolls back completely (checked first, so it can't regress
-    # while this stays a known bug); the customer still gets a 500. Rejecting the amount when the
-    # intent is created, or the confirm with a 4xx, is a correct fix.
+    # The KES fee is 2.9% + 3,000 flat, so KES 10.00 (1,000 minor units) costs more than it brings in.
+    # It is refused when the intent is created, with a 422 that says why, and nothing is stored.
     client = new_client(raise_server_exceptions=False)
     headers = merchant.key("sk_test")
 
     created = create_intent(client, headers, 1_000)  # KES 10.00
-    confirmed = None
-    if created.status_code == 201:
-        confirmed = confirm(client, headers, created.json()["id"], tokenize(client, headers))
 
     assert_money_invariants()
-    assert confirmed is None or confirmed.status_code != 500, "customer got a server error while confirming"
+    assert created.status_code == 422, f"expected a clean 422, got {created.status_code}: {created.text}"
+    assert "at least KES 50.00" in created.json()["detail"]
+    assert client.get("/api/v1/payments/payment-intents", headers=headers).json() == []
 
 
 def test_parallel_confirms_charge_the_card_once(merchant, monkeypatch):

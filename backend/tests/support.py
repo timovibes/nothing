@@ -11,7 +11,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import pytest
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
+from pathlib import Path
 
 from app.core.database import SessionLocal
 from app.core.security import create_access_token, hash_password
@@ -25,6 +29,8 @@ from app.models.settlement import Payout
 from app.repositories.merchant_repository import MerchantRepository
 from app.schemas.merchant import MerchantCreateRequest
 from app.services.merchant_service import MerchantService
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 TEST_CARD = {"card_number": "4242424242424242", "exp_month": 12, "exp_year": 2030, "cvv": "123"}
 
@@ -280,3 +286,19 @@ def assert_money_invariants():
         assert not problems, "money invariants violated:\n  " + "\n  ".join(problems)
     finally:
         db.close()
+
+
+# ---------- migrations ----------
+
+def alembic_config() -> AlembicConfig:
+    config = AlembicConfig()  # no ini file: keeps alembic from reconfiguring pytest's logging
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    return config
+
+
+MIGRATIONS_HEAD = ScriptDirectory.from_config(alembic_config()).get_current_head()
+
+
+def migrate(action: str, revision: str):
+    """migrate("downgrade", "<revision>") or migrate("upgrade", "head") on the test database."""
+    getattr(alembic_command, action)(alembic_config(), revision)

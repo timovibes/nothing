@@ -8,7 +8,6 @@ Postgres over the unix socket as the current OS user, and Redis DB 15.
 """
 
 import os
-from pathlib import Path
 from urllib.parse import urlparse
 
 from sqlalchemy.engine import make_url
@@ -42,8 +41,6 @@ os.environ.update(
 )
 
 import pytest  # noqa: E402
-from alembic import command as alembic_command  # noqa: E402
-from alembic.config import Config as AlembicConfig  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
 from app.core.database import engine  # noqa: E402
@@ -51,8 +48,6 @@ from app.core.redis import redis_client  # noqa: E402
 from app.services import auth_service, notification_service, team_service  # noqa: E402
 from app.services.email_adapter import EmailAdapter, EmailSendResult  # noqa: E402
 from tests import support  # noqa: E402
-
-BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
 def _create_database_if_missing():
@@ -75,11 +70,22 @@ def database():
         conn.execute(text("DROP SCHEMA public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))
 
-    config = AlembicConfig()  # no ini file: keeps alembic from reconfiguring pytest's logging
-    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    alembic_command.upgrade(config, "head")
+    support.migrate("upgrade", "head")
+    _snapshot_seeded_rows()
     yield
     engine.dispose()
+
+
+# Reference data the migrations seed, and which of its rows to keep: the platform's currencies
+# and default fees. Each test starts with exactly the seeded rows, even if the last one changed them.
+SEEDED = {"currencies": "TRUE", "pricing_plans": "merchant_id IS NULL"}
+
+
+def _snapshot_seeded_rows():
+    with engine.begin() as conn:
+        for table, keep in SEEDED.items():
+            conn.execute(text(f'DROP TABLE IF EXISTS "seeded_{table}"'))
+            conn.execute(text(f'CREATE UNLOGGED TABLE "seeded_{table}" AS SELECT * FROM "{table}" WHERE {keep}'))
 
 
 @pytest.fixture(autouse=True)
@@ -87,11 +93,16 @@ def clean_state(database):
     """Empty every table and the test Redis DB before each test. Leftovers from a failed test stay inspectable."""
     with engine.begin() as conn:
         tables = conn.execute(
-            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'")
+            text(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                "AND tablename <> 'alembic_version' AND tablename NOT LIKE 'seeded\\_%'"
+            )
         ).scalars().all()
         quoted = ", ".join(f'"{table}"' for table in tables)
         conn.execute(text("SET LOCAL lock_timeout = '5s'"))  # fail loudly if a leaked session holds a lock
         conn.execute(text(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE"))
+        for table in SEEDED:  # in order: plans refer to currencies
+            conn.execute(text(f'INSERT INTO "{table}" SELECT * FROM "seeded_{table}"'))
     redis_client.flushdb()
 
 
@@ -136,3 +147,20 @@ def live_merchant() -> support.TestMerchant:
 @pytest.fixture
 def admin_headers() -> dict:
     return support.create_admin_headers()
+
+
+@pytest.fixture
+def back_to_head():
+    """For tests that run migrations backwards: puts the test database back at head afterwards."""
+    yield
+    engine.dispose()  # no pooled connection may hold a lock the migration needs
+    with engine.begin() as conn:
+        at = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    if at != support.MIGRATIONS_HEAD:
+        with engine.begin() as conn:  # a failed upgrade leaves old-schema rows; clear them first
+            tables = conn.execute(text(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                "AND tablename <> 'alembic_version' AND tablename NOT LIKE 'seeded\\_%'"
+            )).scalars().all()
+            conn.execute(text("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " CASCADE"))
+        support.migrate("upgrade", "head")

@@ -146,7 +146,7 @@ def test_ledger_posting_outside_a_unit_of_work_is_refused(merchant):
     db = SessionLocal()
     try:
         with pytest.raises(RuntimeError, match="unit_of_work"):
-            LedgerService(db).record_successful_payment(merchant.id, merchant.id, 500_000, "KES", livemode=False)
+            LedgerService(db).record_successful_payment(merchant.id, merchant.id, 500_000, "KES", 17_500, livemode=False)
     finally:
         db.close()
 
