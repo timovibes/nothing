@@ -18,6 +18,7 @@ class RefundResponse(BaseModel):
     payment_intent_id: uuid.UUID
     amount_minor: int
     currency: str
+    livemode: bool
     status: RefundStatus
     reason: str | None
     created_at: datetime

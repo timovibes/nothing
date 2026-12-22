@@ -24,7 +24,7 @@ def create_refund(
     db: Session = Depends(get_db),
 ):
     service = RefundService(db)
-    return service.create_refund(auth.merchant.id, intent_id, payload)
+    return service.create_refund(auth.merchant.id, intent_id, payload, livemode=auth.livemode)
 
 
 @router.get("/{intent_id}/refunds", response_model=list[RefundResponse])
@@ -34,4 +34,4 @@ def list_refunds(
     db: Session = Depends(get_db),
 ):
     service = RefundService(db)
-    return service.list_refunds_for_intent(auth.merchant.id, intent_id)
+    return service.list_refunds_for_intent(auth.merchant.id, intent_id, livemode=auth.livemode)

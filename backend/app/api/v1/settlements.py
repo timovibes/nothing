@@ -21,7 +21,7 @@ def list_payouts(
     db: Session = Depends(get_db),
 ):
     service = SettlementService(db)
-    return service.list_payouts_for_merchant(auth.merchant.id)
+    return service.list_payouts_for_merchant(auth.merchant.id, livemode=auth.livemode)
 
 
 # --- TEST-ONLY ENDPOINTS ---

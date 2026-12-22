@@ -9,6 +9,7 @@ from app.models.ledger import LedgerAccountType, LedgerEntryDirection, LedgerEnt
 
 class WalletBalanceResponse(BaseModel):
     currency: str
+    livemode: bool
     available_balance_minor: int
     total_settled_minor: int
     updated_at: datetime
@@ -23,6 +24,7 @@ class LedgerEntryResponse(BaseModel):
     direction: LedgerEntryDirection
     amount_minor: int
     currency: str
+    livemode: bool
     entry_type: LedgerEntryType
     reference_id: uuid.UUID | None
     description: str | None

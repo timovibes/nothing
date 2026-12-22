@@ -16,9 +16,14 @@ api_key_scheme = HTTPBearer()
 
 
 class AuthenticatedMerchant:
-    def __init__(self, merchant: Merchant, is_live_mode: bool):
+    """
+    The merchant behind an API key, and which mode the key is for. Every query a request
+    makes is scoped to both: a test key never sees or touches live data, and the reverse.
+    """
+
+    def __init__(self, merchant: Merchant, livemode: bool):
         self.merchant = merchant
-        self.is_live_mode = is_live_mode
+        self.livemode = livemode
 
 
 def get_merchant_from_api_key(
@@ -49,7 +54,7 @@ def get_merchant_from_api_key(
     if is_live and not merchant.is_live_mode_enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Live mode is not enabled for this merchant yet")
 
-    return AuthenticatedMerchant(merchant=merchant, is_live_mode=is_live)
+    return AuthenticatedMerchant(merchant=merchant, livemode=is_live)
 
 
 def get_merchant_from_publishable_key(
@@ -87,4 +92,4 @@ def get_merchant_from_publishable_key(
     if is_live and not merchant.is_live_mode_enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Live mode is not enabled for this merchant yet")
 
-    return AuthenticatedMerchant(merchant=merchant, is_live_mode=is_live)
+    return AuthenticatedMerchant(merchant=merchant, livemode=is_live)
