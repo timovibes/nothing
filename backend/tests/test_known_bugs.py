@@ -162,7 +162,6 @@ def test_parallel_creates_with_one_idempotency_key_make_one_intent(merchant, mon
     assert responses[0].json()["id"] == responses[1].json()["id"]
 
 
-@known_bug("PR 1.4", "test-mode payments credit the same wallet that real payouts are swept from")
 def test_sweep_never_pays_out_test_mode_money(api, live_merchant):
     pay(api, live_merchant.key("sk_test"), 500_000)
 
@@ -176,7 +175,6 @@ def test_sweep_never_pays_out_test_mode_money(api, live_merchant):
     assert payouts == [], f"test-mode money was paid out to the merchant's bank: {payouts}"
 
 
-@known_bug("PR 1.4", "only the intent records its mode, so a test key can read and refund live payments")
 def test_test_key_cannot_read_or_refund_a_live_payment(api, live_merchant):
     live_intent = pay(api, live_merchant.key("sk_live"), 500_000)
     test_key = live_merchant.key("sk_test")

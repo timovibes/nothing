@@ -62,7 +62,7 @@ def _intent(intent_id) -> PaymentIntent:
 
 
 def _empty_wallet(merchant) -> WalletBalance:
-    return WalletBalance(merchant_id=merchant.id, currency="USD", available_balance_minor=0, total_settled_minor=0)
+    return WalletBalance(merchant_id=merchant.id, currency="USD", livemode=False, available_balance_minor=0, total_settled_minor=0)
 
 
 def _crash(*args, **kwargs):
@@ -146,7 +146,7 @@ def test_ledger_posting_outside_a_unit_of_work_is_refused(merchant):
     db = SessionLocal()
     try:
         with pytest.raises(RuntimeError, match="unit_of_work"):
-            LedgerService(db).record_successful_payment(merchant.id, merchant.id, 500_000, "KES")
+            LedgerService(db).record_successful_payment(merchant.id, merchant.id, 500_000, "KES", livemode=False)
     finally:
         db.close()
 
@@ -245,11 +245,11 @@ def test_a_fraud_approval_that_fails_leaves_the_case_pending(api, merchant, admi
 
 
 def test_one_merchant_failing_in_a_sweep_does_not_undo_another(api, monkeypatch):
-    first, second = create_merchant(), create_merchant()
+    first, second = create_merchant(live=True), create_merchant(live=True)
     for each in (first, second):
-        pay(api, each.key("sk_test"), 500_000)
+        pay(api, each.key("sk_live"), 500_000)
 
-    original_list = SettlementRepository.get_all_wallets_with_positive_balance
+    original_list = SettlementRepository.get_wallets_due_for_payout
     original_create = SettlementRepository.create_payout
 
     def first_merchant_first(self):
@@ -260,7 +260,7 @@ def test_one_merchant_failing_in_a_sweep_does_not_undo_another(api, monkeypatch)
             _crash()
         return original_create(self, merchant_id, *args, **kwargs)
 
-    monkeypatch.setattr(SettlementRepository, "get_all_wallets_with_positive_balance", first_merchant_first)
+    monkeypatch.setattr(SettlementRepository, "get_wallets_due_for_payout", first_merchant_first)
     monkeypatch.setattr(SettlementRepository, "create_payout", fail_for_second)
 
     db = SessionLocal()

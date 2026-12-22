@@ -170,8 +170,8 @@ def test_parallel_decisions_on_one_case_apply_once(merchant, admin_headers):
 
 # ---------- payouts ----------
 
-def test_a_payout_is_marked_paid_only_once(api, merchant):
-    pay(api, merchant.key("sk_test"), 500_000)
+def test_a_payout_is_marked_paid_only_once(api, live_merchant):
+    pay(api, live_merchant.key("sk_live"), 500_000)
     db = SessionLocal()
     try:
         SettlementService(db).sweep_all_merchant_balances()
