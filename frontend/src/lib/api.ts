@@ -1,4 +1,5 @@
 import axios from "axios";
+import { getMode } from "./mode";
 
 export const api = axios.create({
   baseURL: "http://localhost:8000",
@@ -8,6 +9,10 @@ api.interceptors.request.use((config) => {
   const token = localStorage.getItem("access_token");
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  // Dashboard money routes show test or live data, never both; the rest ignore the param
+  if (config.url?.startsWith("/api/v1/dashboard/")) {
+    config.params = { mode: getMode(), ...config.params };
   }
   return config;
 });

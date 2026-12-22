@@ -13,6 +13,7 @@ export interface Merchant {
 
 export interface WalletBalance {
   currency: string;
+  livemode: boolean;
   available_balance_minor: number;
   total_settled_minor: number;
   updated_at: string;
@@ -32,7 +33,7 @@ export interface PaymentIntent {
     | "canceled";
   description: string | null;
   failure_reason: string | null;
-  is_live_mode: string;
+  livemode: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +79,7 @@ export interface Refund {
   payment_intent_id: string;
   amount_minor: number;
   currency: string;
+  livemode: boolean;
   status: "succeeded" | "failed";
   reason: string | null;
   created_at: string;
