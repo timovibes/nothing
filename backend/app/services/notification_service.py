@@ -4,6 +4,7 @@ adapter once the transaction that triggered it commits, recording the outcome re
 of success or failure.
 """
 
+import logging
 import uuid
 
 from sqlalchemy.orm import Session
@@ -11,8 +12,14 @@ from sqlalchemy.orm import Session
 from app.core.money import format_minor
 from app.core.unit_of_work import after_commit, unit_of_work
 from app.models.notification import NotificationType, NotificationStatus
+from app.repositories.identity_repository import IdentityRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.services.email_adapter import get_email_adapter
+
+logger = logging.getLogger(__name__)
+
+# An alert lists this many problems; the admin portal has them all
+ALERT_PROBLEM_LIMIT = 20
 
 
 class NotificationService:
@@ -48,6 +55,24 @@ class NotificationService:
                     status=NotificationStatus.SENT if result.success else NotificationStatus.FAILED,
                     error_message=result.error_message,
                 )
+
+        after_commit(self.db, deliver)
+
+    def alert_admins(self, subject: str, body: str) -> None:
+        """
+        Emails every active admin once the current unit of work commits. Not stored as a
+        notification: those belong to a merchant, who can read them through the API.
+        """
+        recipients = [admin.email for admin in IdentityRepository(self.db).list_active_admins()]
+        if not recipients:
+            logger.error("no active admin to send this alert to: %s", subject)
+            return
+
+        def deliver():
+            for email in recipients:
+                result = self.email_adapter.send(to_email=email, subject=subject, body=body)
+                if not result.success:
+                    logger.error("could not send the alert %r to %s: %s", subject, email, result.error_message)
 
         after_commit(self.db, deliver)
 
@@ -97,4 +122,25 @@ def build_payout_paid(amount_minor: int, currency: str, decimal_places: int) -> 
         f"Your payout of {currency} {amount_display} has been sent to your settlement bank account.\n\n"
         f"— nothing"
     )
+    return subject, body
+
+
+def build_ledger_mismatch_alert(problems: list[str], frozen_merchants: list[str]) -> tuple[str, str]:
+    count = f"{len(problems)} mismatch{'es' if len(problems) != 1 else ''}"
+    listed = "\n".join(f"- {problem}" for problem in problems[:ALERT_PROBLEM_LIMIT])
+    if len(problems) > ALERT_PROBLEM_LIMIT:
+        listed += f"\n- and {len(problems) - ALERT_PROBLEM_LIMIT} more"
+
+    if frozen_merchants:
+        subject = f"Payouts frozen: the ledger check found {count}"
+        what_now = (
+            f"Payouts are frozen for: {', '.join(frozen_merchants)}.\n"
+            "Payments and refunds keep working, and payouts already on their way are not stopped.\n\n"
+            "Find out which side is wrong and correct it, then unfreeze the payouts under\n"
+            "Reconciliation in the admin portal. They stay frozen until the books add up."
+        )
+    else:
+        subject = f"The ledger check found {count}"
+        what_now = "No payouts were frozen. Only a mismatch in a merchant's live money does that."
+    body = f"The ledger check found {count}:\n\n{listed}\n\n{what_now}\n\n— nothing"
     return subject, body

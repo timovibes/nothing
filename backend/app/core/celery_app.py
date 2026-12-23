@@ -19,6 +19,16 @@ celery_app.conf.update(
 )
 
 celery_app.conf.beat_schedule = {
+    # The order of these three matters: the processor's money comes in, the books are checked, and
+    # only then are merchants paid. A mismatch found at 01:30 stops that merchant's 02:00 payout.
+    "settle-processor-receivables-daily": {
+        "task": "app.workers.settlement_tasks.settle_processor_receivables_task",
+        "schedule": crontab(hour=1, minute=0),  # 01:00 UTC daily
+    },
+    "reconcile-ledger-nightly": {
+        "task": "app.workers.settlement_tasks.reconcile_ledger_task",
+        "schedule": crontab(hour=1, minute=30),  # 01:30 UTC daily
+    },
     "sweep-merchant-balances-daily": {
         "task": "app.workers.settlement_tasks.sweep_merchant_balances_task",
         "schedule": crontab(hour=2, minute=0),  # 02:00 UTC daily

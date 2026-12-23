@@ -10,6 +10,9 @@ from app.models.settlement import Payout, PayoutStatus
 from app.models.ledger import WalletBalance
 from app.models.merchant import KycStatus, Merchant
 
+# KYC approved, and not frozen by the reconciliation
+_MAY_BE_PAID_OUT = (Merchant.kyc_status == KycStatus.APPROVED, Merchant.payouts_frozen_at.is_(None))
+
 
 class SettlementRepository:
     def __init__(self, db: Session):
@@ -17,20 +20,19 @@ class SettlementRepository:
 
     def get_wallets_due_for_payout(self) -> list[WalletBalance]:
         """
-        Only real money goes to a bank: live wallets with a positive balance, of merchants whose
-        KYC is approved. Test-mode balances are never paid out. (PR 1.6 adds a payout freeze
-        for merchants whose wallet doesn't reconcile with the ledger.)
+        Only real money goes to a bank: live wallets with a positive balance, of merchants who may
+        be paid out. Test-mode balances are never paid out.
         """
         return (
             self.db.query(WalletBalance)
             .join(Merchant, Merchant.id == WalletBalance.merchant_id)
-            .filter(
-                WalletBalance.livemode.is_(True),
-                WalletBalance.available_balance_minor > 0,
-                Merchant.kyc_status == KycStatus.APPROVED,
-            )
+            .filter(WalletBalance.livemode.is_(True), WalletBalance.available_balance_minor > 0, *_MAY_BE_PAID_OUT)
             .all()
         )
+
+    def may_be_paid_out(self, merchant_id: uuid.UUID) -> bool:
+        """As it stands right now, for a sweep that listed its wallets a moment ago."""
+        return self.db.query(Merchant.id).filter(Merchant.id == merchant_id, *_MAY_BE_PAID_OUT).first() is not None
 
     def create_payout(
         self,
@@ -40,9 +42,11 @@ class SettlementRepository:
         expected_arrival_at: datetime,
         ledger_transaction_group_id: uuid.UUID,
         *,
+        payout_id: uuid.UUID,
         livemode: bool,
     ) -> Payout:
         payout = Payout(
+            id=payout_id,
             merchant_id=merchant_id,
             amount_minor=amount_minor,
             currency=currency,
@@ -61,14 +65,20 @@ class SettlementRepository:
         return query.all()
 
     def mark_paid(self, payout: Payout) -> bool:
+        return self._finish(payout, status=PayoutStatus.PAID, paid_at=datetime.now(timezone.utc))
+
+    def mark_failed(self, payout: Payout, reason: str) -> bool:
+        return self._finish(payout, status=PayoutStatus.FAILED, failure_reason=reason)
+
+    def _finish(self, payout: Payout, **values) -> bool:
         """
-        in_transit -> paid, only if it is still in transit. Returns False when another worker
-        got there first, so its webhook and email are not sent twice.
+        in_transit -> paid or failed, only if it is still in transit. Returns False when another
+        worker got there first, so it is not posted to the ledger, or announced, twice.
         """
         result = self.db.execute(
             update(Payout)
             .where(Payout.id == payout.id, Payout.status == PayoutStatus.IN_TRANSIT)
-            .values(status=PayoutStatus.PAID, paid_at=datetime.now(timezone.utc))
+            .values(**values)
             .execution_options(synchronize_session=False)
         )
         self.db.expire(payout)

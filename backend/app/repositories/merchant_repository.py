@@ -1,6 +1,7 @@
 #all direct database queries for merchants and API keys.
 import uuid
 
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from app.models.merchant import Merchant, ApiKey, ApiKeyType, KycStatus
@@ -73,3 +74,25 @@ class MerchantRepository:
         if kyc_status is not None:
             query = query.filter(Merchant.kyc_status == kyc_status)
         return query.order_by(Merchant.created_at.desc()).all()
+
+    def get_business_names(self, merchant_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+        rows = self.db.query(Merchant.id, Merchant.business_name).filter(Merchant.id.in_(merchant_ids))
+        return {merchant_id: name for merchant_id, name in rows}
+
+    # --- Payout freeze: these two only flush, the reconciliation's unit of work commits them ---
+    def freeze_payouts(self, merchant_id: uuid.UUID, reason: str) -> None:
+        """If the merchant is frozen already, the date stays and the reason becomes the current one."""
+        self.db.execute(
+            update(Merchant)
+            .where(Merchant.id == merchant_id)
+            .values(
+                payouts_frozen_at=func.coalesce(Merchant.payouts_frozen_at, func.now()),
+                payouts_frozen_reason=reason[:500],
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+    def unfreeze_payouts(self, merchant: Merchant) -> None:
+        merchant.payouts_frozen_at = None
+        merchant.payouts_frozen_reason = None
+        self.db.flush()

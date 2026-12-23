@@ -6,7 +6,28 @@ request-scoped session).
 
 from app.core.celery_app import celery_app
 from app.core.database import SessionLocal
+from app.services.reconciliation_service import ReconciliationService
 from app.services.settlement_service import SettlementService
+
+
+@celery_app.task(name="app.workers.settlement_tasks.settle_processor_receivables_task")
+def settle_processor_receivables_task():
+    db = SessionLocal()
+    try:
+        results = SettlementService(db).settle_processor_receivables()
+        return {"settled_count": len(results)}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="app.workers.settlement_tasks.reconcile_ledger_task")
+def reconcile_ledger_task():
+    db = SessionLocal()
+    try:
+        run = ReconciliationService(db).run()
+        return {"mismatch_count": len(run.mismatches)}
+    finally:
+        db.close()
 
 
 @celery_app.task(name="app.workers.settlement_tasks.sweep_merchant_balances_task")
