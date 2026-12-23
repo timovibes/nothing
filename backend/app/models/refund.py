@@ -34,7 +34,7 @@ class Refund(Base):
     status = Column(Enum(RefundStatus), nullable=False, default=RefundStatus.SUCCEEDED)
     reason = Column(String(500), nullable=True)
 
-    # The ledger transaction group that recorded the merchant_payable debit / platform_cash credit for this refund
+    # The ledger transaction group that recorded the merchant_payable debit / processor_receivable credit for this refund
     ledger_transaction_group_id = Column(UUID(as_uuid=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

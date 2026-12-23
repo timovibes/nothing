@@ -14,9 +14,15 @@ from app.core.database import Base
 
 
 class LedgerAccountType(str, enum.Enum):
-    PLATFORM_CASH = "platform_cash"          # asset: money the processor has actually deposited with us
-    MERCHANT_PAYABLE = "merchant_payable"    # liability: what we owe a specific merchant
-    PLATFORM_REVENUE = "platform_revenue"    # income: our fee, recognized on success
+    PROCESSOR_RECEIVABLE = "processor_receivable"  # asset: card payments the processor still has to pay us
+    PLATFORM_CASH = "platform_cash"                # asset: money in our own bank account
+    MERCHANT_PAYABLE = "merchant_payable"          # liability: what we owe a specific merchant
+    PAYOUTS_IN_TRANSIT = "payouts_in_transit"      # liability: on its way to a merchant's bank, not confirmed yet
+    PLATFORM_REVENUE = "platform_revenue"          # income: our fee, recognized on success
+
+
+# What we hold grows with a debit; what we owe, and what we earned, grows with a credit
+ASSET_ACCOUNTS = frozenset({LedgerAccountType.PROCESSOR_RECEIVABLE, LedgerAccountType.PLATFORM_CASH})
 
 
 class LedgerEntryDirection(str, enum.Enum):
@@ -25,9 +31,10 @@ class LedgerEntryDirection(str, enum.Enum):
 
 
 class LedgerEntryType(str, enum.Enum):
-    PAYMENT_SETTLEMENT = "payment_settlement"
+    PAYMENT_SETTLEMENT = "payment_settlement"      # a customer's payment succeeded
     REFUND = "refund"
-    PAYOUT = "payout"
+    PROCESSOR_SETTLEMENT = "processor_settlement"  # the processor paid us what it owed
+    PAYOUT = "payout"                              # every step of a payout: sent, paid or failed
     ADJUSTMENT = "adjustment"
 
 
@@ -36,6 +43,8 @@ class LedgerEntry(Base):
     One row = one leg (debit OR credit) of a double-entry transaction.
     A single payment produces multiple LedgerEntry rows sharing the same transaction_group_id,
     and the sum of debits in that group must always equal the sum of credits.
+
+    Written only by LedgerService.post(), and never changed afterwards.
     """
     __tablename__ = "ledger_entries"
     __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_ledger_entries_amount_positive"),)
@@ -46,8 +55,8 @@ class LedgerEntry(Base):
     transaction_group_id = Column(UUID(as_uuid=True), nullable=False, index=True)
 
     account_type = Column(Enum(LedgerAccountType), nullable=False)
-    # Which merchant this entry belongs to. Null for pure platform-internal accounts (e.g. platform_cash, platform_revenue
-    # are still tagged per-merchant here so we can trace exactly which payment generated them).
+    # The merchant whose money this is. Platform accounts (cash, revenue, ...) are tagged too, so every
+    # amount can be traced back to a merchant.
     merchant_id = Column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=True, index=True)
 
     direction = Column(Enum(LedgerEntryDirection), nullable=False)
@@ -57,7 +66,8 @@ class LedgerEntry(Base):
     currency = Column(String(3), nullable=False)
 
     entry_type = Column(Enum(LedgerEntryType), nullable=False)
-    reference_id = Column(UUID(as_uuid=True), nullable=True, index=True)  # e.g. the payment_intent.id this came from
+    # What it is about: the payment intent (payments and refunds) or the payout. Null for processor settlements.
+    reference_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     description = Column(String(500), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -66,7 +76,8 @@ class LedgerEntry(Base):
 class WalletBalance(Base):
     """
     Denormalized running balance per merchant, per currency — avoids summing the entire
-    ledger_entries table on every balance check. Updated transactionally alongside ledger writes.
+    ledger_entries table on every balance check. LedgerService.post() moves it in the same
+    transaction as the entries, and the nightly reconciliation checks that the two agree.
     """
     __tablename__ = "wallet_balances"
     __table_args__ = (
@@ -84,7 +95,7 @@ class WalletBalance(Base):
 
     # Funds recognized as owed to the merchant but not yet paid out (settled) to their bank account
     available_balance_minor = Column(BigInteger, nullable=False, default=0)
-    # Funds already scheduled/paid out — kept for auditing, doesn't reduce available_balance retroactively
+    # Funds sent to the merchant's bank, in transit or arrived. A payout that fails comes off again.
     total_settled_minor = Column(BigInteger, nullable=False, default=0)
 
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
