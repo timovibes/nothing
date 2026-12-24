@@ -14,6 +14,7 @@ const ADMIN_NAV_ITEMS = [
   { label: "Feature Flags", path: "/admin/feature-flags" },
   { label: "Maintenance", path: "/admin/maintenance" },
   { label: "Reports", path: "/admin/reports" },
+  { label: "Reconciliation", path: "/admin/reconciliation" },
   { label: "API Status", path: "/admin/api-status" },
   { label: "Change Password", path: "/admin/change-password" }
 ];

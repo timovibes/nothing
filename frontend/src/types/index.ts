@@ -99,6 +99,31 @@ export interface MerchantProfile {
   settlement_account_number: string | null;
   settlement_account_name: string | null;
   is_live_mode_enabled: boolean;
+  payouts_frozen_at: string | null; // set while the ledger check found their live money doesn't add up
+  created_at: string;
+}
+
+// What the admin merchant endpoints return: the profile plus what only admins may see
+export interface AdminMerchantProfile extends MerchantProfile {
+  payouts_frozen_reason: string | null;
+}
+
+// Ledger reconciliation — mirrors backend app/schemas/reconciliation.py
+export interface LedgerMismatch {
+  check: "wallet" | "transaction" | "payout";
+  merchant_id: string | null;
+  business_name: string | null;
+  livemode: boolean;
+  currency: string;
+  reference_id: string | null;
+  detail: string;
+}
+
+export interface ReconciliationRun {
+  id: string;
+  wallets_checked: number;
+  transactions_checked: number;
+  mismatches: LedgerMismatch[];
   created_at: string;
 }
 
