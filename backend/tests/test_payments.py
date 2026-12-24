@@ -49,7 +49,7 @@ def test_approved_payment_posts_balanced_ledger_and_credits_wallet(api, merchant
         db.close()
     # 2.9% of 500,000 = 14,500, plus the 3,000 flat fee
     assert legs == {
-        LedgerAccountType.PLATFORM_CASH: 500_000,
+        LedgerAccountType.PROCESSOR_RECEIVABLE: 500_000,
         LedgerAccountType.MERCHANT_PAYABLE: 482_500,
         LedgerAccountType.PLATFORM_REVENUE: 17_500,
     }
