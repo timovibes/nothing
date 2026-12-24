@@ -1,6 +1,7 @@
 """
 every Admin route, all gated behind the admin role — settings, feature flags, maintenance
-windows (plus a public status-page view), merchant verification, and report generation/download.
+windows (plus a public status-page view), merchant verification, report generation/download,
+merchant pricing, and the ledger reconciliation.
 """
 
 import uuid
@@ -26,9 +27,11 @@ from app.schemas.admin import (
     ReportExportResponse,
     ReportSummaryResponse,
 )
-from app.schemas.merchant import MerchantResponse
+from app.schemas.merchant import AdminMerchantResponse
 from app.schemas.pricing import PricingPlanResponse, PricingPlanSetRequest
+from app.schemas.reconciliation import ReconciliationRunResponse
 from app.services.pricing_service import PricingService
+from app.services.reconciliation_service import ReconciliationService
 from app.schemas.api_status import AdminApiStatusResponse, UsageRange
 from app.services.api_status_service import ApiStatusService
 from app.models.merchant import KycStatus
@@ -77,7 +80,7 @@ def list_all_windows(admin: User = Depends(require_admin), db: Session = Depends
 
 
 # --- Merchant verification ---
-@router.post("/merchants/{merchant_id}/verify", response_model=MerchantResponse)
+@router.post("/merchants/{merchant_id}/verify", response_model=AdminMerchantResponse)
 def verify_merchant(
     merchant_id: uuid.UUID,
     payload: MerchantVerifyRequest,
@@ -133,14 +136,15 @@ def public_maintenance_windows(db: Session = Depends(get_db)):
     service = AdminService(db)
     return service.list_status_page_windows()
 
-@router.get("/merchants", response_model=list[MerchantResponse])
+@router.get("/merchants", response_model=list[AdminMerchantResponse])
 def list_merchants(
     kyc_status: KycStatus | None = None,
+    payouts_frozen: bool | None = None,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     repo = MerchantRepository(db)
-    return repo.list_by_kyc_status(kyc_status)
+    return repo.list_merchants(kyc_status=kyc_status, payouts_frozen=payouts_frozen)
 
 # --- Merchant pricing ---
 @router.get("/merchants/{merchant_id}/pricing", response_model=list[PricingPlanResponse])
@@ -168,3 +172,22 @@ def reset_merchant_pricing(
 ):
     """Puts the merchant back on the platform default fee in this currency."""
     return PricingService(db).reset_merchant_plan(merchant_id, currency)
+
+
+# --- Ledger reconciliation ---
+@router.get("/reconciliation/runs", response_model=list[ReconciliationRunResponse])
+def list_reconciliation_runs(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """The latest checks of the books, newest first, each with the mismatches it found."""
+    return ReconciliationService(db).list_runs()
+
+
+@router.post("/reconciliation/runs", response_model=ReconciliationRunResponse, status_code=status.HTTP_201_CREATED)
+def run_reconciliation(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Checks the books now, exactly like the nightly job: a mismatch freezes payouts and emails the admins."""
+    return ReconciliationService(db).run()
+
+
+@router.post("/merchants/{merchant_id}/unfreeze-payouts", response_model=AdminMerchantResponse)
+def unfreeze_merchant_payouts(merchant_id: uuid.UUID, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Lets the merchant be paid out again. Refused with a 409 while their live money still doesn't add up."""
+    return ReconciliationService(db).unfreeze_payouts(merchant_id)

@@ -33,7 +33,8 @@ class Payout(Base):
     status = Column(Enum(PayoutStatus), nullable=False, default=PayoutStatus.IN_TRANSIT)
     failure_reason = Column(String(255), nullable=True)
 
-    # The ledger transaction group that recorded the merchant_payable debit / platform_cash credit for this payout
+    # The ledger group posted when it was sent. What happened next (paid or failed) is in its own
+    # group; every entry of a payout has reference_id = the payout's id.
     ledger_transaction_group_id = Column(UUID(as_uuid=True), nullable=True)
 
     initiated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

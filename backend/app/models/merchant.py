@@ -47,6 +47,11 @@ class Merchant(Base):
 
     is_live_mode_enabled = Column(Boolean, nullable=False, default=False)
 
+    # Set when the merchant's live money doesn't add up (reconciliation_service): no new payouts go
+    # out until an admin clears it. The reason is for admins, never shown to the merchant.
+    payouts_frozen_at = Column(DateTime(timezone=True), nullable=True)
+    payouts_frozen_reason = Column(String(500), nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

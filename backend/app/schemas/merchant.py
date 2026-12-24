@@ -30,9 +30,14 @@ class MerchantResponse(BaseModel):
     settlement_account_number: str | None
     settlement_account_name: str | None
     is_live_mode_enabled: bool
+    payouts_frozen_at: datetime | None
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class AdminMerchantResponse(MerchantResponse):
+    payouts_frozen_reason: str | None  # internal details, so admins only
 
 
 class SettlementDetailsRequest(BaseModel):

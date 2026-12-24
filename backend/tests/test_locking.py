@@ -9,15 +9,17 @@ import pytest
 from app.core.database import SessionLocal
 from app.core.unit_of_work import unit_of_work
 from app.models.fraud import FraudCase, FraudCaseStatus
+from app.models.ledger import LedgerEntry
 from app.models.payment import PaymentIntent, PaymentIntentStatus
 from app.models.settlement import Payout, PayoutStatus
+from app.models.webhook import WebhookEvent
 from app.repositories.payment_repository import PaymentRepository
 from app.repositories.settlement_repository import SettlementRepository
 from app.services.ledger_service import LedgerService
 from app.services.payment_state import PaymentIntentStateError, PaymentIntentStateMachine
 from app.services.processor_adapter import SandboxProcessorAdapter
 from app.services.settlement_service import SettlementService
-from tests.support import assert_money_invariants, create_intent, new_client, pay, run_concurrently
+from tests.support import assert_money_invariants, create_intent, new_client, pay, run_concurrently, session, slow_down
 
 Status = PaymentIntentStatus
 
@@ -170,20 +172,25 @@ def test_parallel_decisions_on_one_case_apply_once(merchant, admin_headers):
 
 # ---------- payouts ----------
 
-def test_a_payout_is_marked_paid_only_once(api, live_merchant):
-    pay(api, live_merchant.key("sk_live"), 500_000)
-    db = SessionLocal()
-    try:
+def test_two_workers_paying_the_same_payout_pay_it_once(live_merchant, mailbox, monkeypatch):
+    pay(new_client(), live_merchant.key("sk_live"), 500_000)
+    with session() as db:
         SettlementService(db).sweep_all_merchant_balances()
+    # Both workers list the payout as due before either has marked it paid
+    slow_down(monkeypatch, SettlementRepository, "get_due_in_transit_payouts")
+
+    def worker():
+        with session() as db:
+            return SettlementService(db).process_due_payouts(ignore_date_check=True)
+
+    paid = run_concurrently(worker, worker)
+
+    assert sorted(len(ids) for ids in paid) == [0, 1], f"both workers paid it: {paid}"
+    with session() as db:
         payout = db.query(Payout).one()
-
-        # Two workers both picked the payout up as due
-        with unit_of_work(db):
-            assert SettlementRepository(db).mark_paid(payout) is True
-        with unit_of_work(db):
-            assert SettlementRepository(db).mark_paid(payout) is False
-
-        assert SettlementService(db).process_due_payouts(ignore_date_check=True) == []
-        assert db.query(Payout).one().status == PayoutStatus.PAID
-    finally:
-        db.close()
+        assert payout.status == PayoutStatus.PAID
+        # Sent and paid, two legs each: a second "paid" posting would take the money out of our cash twice
+        assert db.query(LedgerEntry).filter(LedgerEntry.reference_id == payout.id).count() == 4
+        assert db.query(WebhookEvent).filter(WebhookEvent.event_type == "payout.paid").count() == 1
+    assert [subject for subject in mailbox.subjects() if subject.startswith("Payout sent")] == ["Payout sent: KES 4,825.00"]
+    assert_money_invariants()

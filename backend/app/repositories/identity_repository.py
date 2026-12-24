@@ -21,6 +21,9 @@ class IdentityRepository:
     def get_user_by_id(self, user_id: uuid.UUID) -> User | None:
         return self.db.query(User).filter(User.id == user_id).first()
 
+    def list_active_admins(self) -> list[User]:
+        return self.db.query(User).filter(User.role == UserRole.ADMIN, User.is_active.is_(True)).order_by(User.email).all()
+
     def create_user(
         self,
         email: str,

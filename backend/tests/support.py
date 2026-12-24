@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass, field
 
 import pytest
@@ -25,10 +26,11 @@ from app.models.ledger import LedgerAccountType, LedgerEntry, LedgerEntryDirecti
 from app.models.merchant import KycStatus
 from app.models.payment import PaymentIntent, PaymentIntentStatus
 from app.models.refund import Refund, RefundStatus
-from app.models.settlement import Payout
+from app.models.settlement import Payout, PayoutStatus
 from app.repositories.merchant_repository import MerchantRepository
 from app.schemas.merchant import MerchantCreateRequest
 from app.services.merchant_service import MerchantService
+from app.services.reconciliation_service import ReconciliationService
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
@@ -49,6 +51,11 @@ def known_bug(fixed_by: str, summary: str):
 
 def new_client(raise_server_exceptions: bool = True) -> TestClient:
     return TestClient(app, raise_server_exceptions=raise_server_exceptions)
+
+
+def session():
+    """`with session() as db:` for a database session of its own, like a request or a Celery task has."""
+    return closing(SessionLocal())
 
 
 def bearer(token: str) -> dict:
@@ -199,9 +206,21 @@ def slow_down(monkeypatch, owner, method_name: str, seconds: float = 0.3):
 
 # ---------- invariants ----------
 
+def assert_books_add_up():
+    """The reconciliation that runs every night finds nothing wrong. conftest calls this after every test."""
+    db = SessionLocal()
+    try:
+        mismatches = ReconciliationService(db).find_mismatches()
+    finally:
+        db.close()
+    assert not mismatches, "the ledger doesn't reconcile:\n  " + "\n  ".join(m.detail for m in mismatches)
+
+
 def assert_money_invariants():
     """
-    Checks, from committed data only, the rules that must hold whatever happened:
+    Checks, from committed data only, the rules that must hold whatever happened. Overlaps with
+    the reconciliation on purpose, but shares no code with it, so a mistake in one shows up in
+    the other:
       1. every ledger transaction group balances (debits == credits)
       2. a succeeded payment has exactly one payment posting; any other status has none
       3. refunds never exceed the payment they refund
@@ -209,6 +228,8 @@ def assert_money_invariants():
          says the merchant is owed in that mode (merchant_payable credits minus debits)
       5. test and live money never mix: every leg of a ledger group, and every refund,
          payout and ledger posting, is in the mode of the payment or wallet it belongs to
+      6. payouts_in_transit holds exactly the payouts still in transit, and a wallet's settled
+         total is every payout that didn't fail
     """
     db = SessionLocal()
     try:
@@ -240,9 +261,23 @@ def assert_money_invariants():
             if intent is not None and e.livemode != intent.livemode:
                 problems.append(f"ledger entry {e.id} ({e.entry_type.value}) is not in the mode of its payment")
 
+        on_its_way = defaultdict(int)
+        for e in entries:
+            if e.account_type == LedgerAccountType.PAYOUTS_IN_TRANSIT:
+                on_its_way[e.reference_id] += e.amount_minor if e.direction == LedgerEntryDirection.CREDIT else -e.amount_minor
+
+        paid_out = defaultdict(int)
         for payout in db.query(Payout).all():
             if payout.livemode is not True:
                 problems.append(f"payout {payout.id} pays out test-mode money")
+            if payout.status != PayoutStatus.FAILED:
+                paid_out[(payout.merchant_id, payout.currency, payout.livemode)] += payout.amount_minor
+            expected = payout.amount_minor if payout.status == PayoutStatus.IN_TRANSIT else 0
+            if on_its_way.pop(payout.id, 0) != expected:
+                problems.append(f"payout {payout.id} is {payout.status.value}, but the ledger doesn't have {expected} in transit for it")
+        for reference_id, amount in on_its_way.items():
+            if amount:
+                problems.append(f"the ledger has {amount} in transit for {reference_id}, which is not a payout")
 
         for intent in intents.values():
             postings = {
@@ -279,6 +314,11 @@ def assert_money_invariants():
                     f"wallet for {describe(key)} shows {wallet.available_balance_minor}, "
                     f"but the ledger says the merchant is owed {owed.get(key, 0)}"
                 )
+            if wallet.total_settled_minor != paid_out.get(key, 0):
+                problems.append(
+                    f"wallet for {describe(key)} shows {wallet.total_settled_minor} paid out, "
+                    f"but its payouts add up to {paid_out.get(key, 0)}"
+                )
         for key, amount in owed.items():
             if key not in seen and amount != 0:
                 problems.append(f"ledger says {describe(key)} is owed {amount} but there is no wallet")
@@ -296,7 +336,8 @@ def alembic_config() -> AlembicConfig:
     return config
 
 
-MIGRATIONS_HEAD = ScriptDirectory.from_config(alembic_config()).get_current_head()
+MIGRATIONS = ScriptDirectory.from_config(alembic_config())
+MIGRATIONS_HEAD = MIGRATIONS.get_current_head()
 
 
 def migrate(action: str, revision: str):

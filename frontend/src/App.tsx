@@ -22,6 +22,7 @@ import { AdminSettingsPage } from "./pages/admin/AdminSettingsPage";
 import { AdminFeatureFlagsPage } from "./pages/admin/AdminFeatureFlagsPage";
 import { AdminMaintenancePage } from "./pages/admin/AdminMaintenancePage";
 import { AdminReportsPage } from "./pages/admin/AdminReportsPage";
+import { AdminReconciliationPage } from "./pages/admin/AdminReconciliationPage";
 import { TeamPage } from "./pages/TeamPage";
 import { AcceptInvitePage } from "./pages/AcceptInvitePage";
 import { AdminChangePasswordPage } from "./pages/admin/AdminChangePasswordPage";
@@ -169,6 +170,10 @@ function App() {
         <Route
           path="/admin/reports"
           element={<AdminRoute><AdminLayout><AdminReportsPage /></AdminLayout></AdminRoute>}
+        />
+        <Route
+          path="/admin/reconciliation"
+          element={<AdminRoute><AdminLayout><AdminReconciliationPage /></AdminLayout></AdminRoute>}
         />
         <Route
           path="/admin/api-status"

@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { StatusPill } from "../components/StatusPill";
 import { formatMoney, formatDate } from "../lib/format";
+import type { MerchantProfile } from "../types";
 
 interface Payout {
   id: string;
@@ -23,14 +24,19 @@ interface Payout {
 
 export function PayoutsPage() {
   const [payouts, setPayouts] = useState<Payout[]>([]);
+  const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadPayouts() {
       try {
-        const response = await api.get("/api/v1/dashboard/payouts");
-        setPayouts(response.data);
+        const [payoutList, merchant] = await Promise.all([
+          api.get<Payout[]>("/api/v1/dashboard/payouts"),
+          api.get<MerchantProfile>("/api/v1/merchants/me"),
+        ]);
+        setPayouts(payoutList.data);
+        setPaused(merchant.data.payouts_frozen_at !== null);
       } catch (err: any) {
         setError(err.response?.data?.detail ?? "Failed to load payouts");
       } finally {
@@ -51,9 +57,19 @@ export function PayoutsPage() {
         settlement. Nothing to trigger here.
       </p>
 
+      {paused && (
+        <div className="rounded-neu-lg shadow-neu-raised-sm bg-surface p-6 mb-8">
+          <p className="text-sm font-medium">New live payouts are paused</p>
+          <p className="text-secondary text-sm mt-1">
+            We're checking your balance and will start them again once that is done. Payments, refunds
+            and payouts already on their way carry on as normal.
+          </p>
+        </div>
+      )}
+
       {payouts.length === 0 ? (
         <p className="text-secondary text-sm">
-          No payouts yet. Once you have settled balance, the next scheduled sweep will create one.
+          No payouts yet.{!paused && " Once you have settled balance, the next scheduled sweep will create one."}
         </p>
       ) : (
         <div className="rounded-neu-lg shadow-neu-raised-sm bg-surface p-6">

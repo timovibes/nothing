@@ -35,6 +35,15 @@ export function formatDate(isoString: string): string {
   });
 }
 
+export function formatDateTime(isoString: string): string {
+  return new Date(isoString).toLocaleString("en-KE", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function shortId(id: string): string {
   return id.slice(0, 8) + "…";
 }

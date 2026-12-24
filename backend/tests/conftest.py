@@ -106,6 +106,17 @@ def clean_state(database):
     redis_client.flushdb()
 
 
+@pytest.fixture(autouse=True)
+def books_add_up(clean_state, request):
+    """
+    The real nightly reconciliation runs on whatever each test left behind, and must find nothing.
+    A test that breaks the ledger on purpose opts out with @pytest.mark.breaks_the_books.
+    """
+    yield
+    if request.node.get_closest_marker("breaks_the_books") is None:
+        support.assert_books_add_up()
+
+
 class FakeEmailAdapter(EmailAdapter):
     def __init__(self):
         self.sent: list[dict] = []
