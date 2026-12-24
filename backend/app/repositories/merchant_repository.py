@@ -69,10 +69,12 @@ class MerchantRepository:
         self.db.add(api_key)
         self.db.commit()
 
-    def list_by_kyc_status(self, kyc_status: KycStatus | None = None) -> list[Merchant]:
+    def list_merchants(self, *, kyc_status: KycStatus | None = None, payouts_frozen: bool | None = None) -> list[Merchant]:
         query = self.db.query(Merchant)
         if kyc_status is not None:
             query = query.filter(Merchant.kyc_status == kyc_status)
+        if payouts_frozen is not None:
+            query = query.filter(Merchant.payouts_frozen_at.is_not(None) if payouts_frozen else Merchant.payouts_frozen_at.is_(None))
         return query.order_by(Merchant.created_at.desc()).all()
 
     def get_business_names(self, merchant_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
